@@ -39,7 +39,7 @@ def active_window() -> Region | None:
 
 def focused_monitor() -> Region:
     m = next(m for m in monitors() if m["focused"])
-    return Region(m["x"], m["y"], round(m["width"] / m["scale"]), round(m["height"] / m["scale"]))
+    return Region(m["x"], m["y"], *core.monitor_logical_size(m))
 
 
 def select_region() -> Region | None:
@@ -53,7 +53,7 @@ def select_region() -> Region | None:
 def monitor_for(region: Region) -> dict:
     cx, cy = region.x + region.w / 2, region.y + region.h / 2
     for m in monitors():
-        w, h = m["width"] / m["scale"], m["height"] / m["scale"]
+        w, h = core.monitor_logical_size(m)
         if m["x"] <= cx < m["x"] + w and m["y"] <= cy < m["y"] + h:
             return m
     return next(m for m in monitors() if m["focused"])
@@ -62,7 +62,7 @@ def monitor_for(region: Region) -> dict:
 def clip_to_monitor(region: Region, m: dict) -> Region:
     """A layer surface can't span monitors: keep the part on the monitor holding its centre."""
     mx, my = m["x"], m["y"]
-    mw, mh = round(m["width"] / m["scale"]), round(m["height"] / m["scale"])
+    mw, mh = core.monitor_logical_size(m)
     x0, y0 = max(region.x, mx), max(region.y, my)
     x1, y1 = min(region.x + region.w, mx + mw), min(region.y + region.h, my + mh)
     return Region(x0, y0, x1 - x0, y1 - y0)

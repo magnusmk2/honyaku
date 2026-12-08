@@ -141,3 +141,12 @@ def engine_config(base: dict, height: int, upscale_below: int) -> dict:
     else:
         up["upscale_ratio"] = None
     return cfg
+
+
+def monitor_logical_size(m: dict) -> tuple[int, int]:
+    """Layout size of a Hyprland monitor. hyprctl reports width/height in physical pixels before rotation;
+    transforms 1, 3, 5 and 7 turn it by 90 or 270 degrees, swapping them (portrait monitors)."""
+    w, h = m["width"] / m["scale"], m["height"] / m["scale"]
+    if int(m.get("transform", 0)) % 2:
+        w, h = h, w
+    return round(w), round(h)

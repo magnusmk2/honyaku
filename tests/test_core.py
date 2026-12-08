@@ -82,5 +82,15 @@ class EngineConfig(unittest.TestCase):
         self.assertIsNone(base["upscale"]["upscale_ratio"])  # base left unchanged
 
 
+class Monitors(unittest.TestCase):
+    def test_rotation_and_scale(self):
+        m = {"width": 2560, "height": 1440, "scale": 1.0}
+        self.assertEqual(core.monitor_logical_size({**m, "transform": 0}), (2560, 1440))
+        self.assertEqual(core.monitor_logical_size({**m, "transform": 1}), (1440, 2560))  # portrait
+        self.assertEqual(core.monitor_logical_size({**m, "transform": 2}), (2560, 1440))
+        self.assertEqual(core.monitor_logical_size({**m, "transform": 7}), (1440, 2560))
+        self.assertEqual(core.monitor_logical_size({"width": 3840, "height": 2160, "scale": 1.5}), (2560, 1440))
+
+
 if __name__ == "__main__":
     unittest.main()
