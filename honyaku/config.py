@@ -27,6 +27,7 @@ DEFAULTS = {
         "url": "http://127.0.0.1:5003",
         "config": str(PACKAGE_DIR / "engine-config.json"),
         "timeout": 240,
+        "upscale_below": 1400,   # captures shorter than this (physical px) are upscaled 2x for better OCR; 0 = never
     },
     "proxy": {"port": 5010},
     "overlay": {"cache_pages": 40},

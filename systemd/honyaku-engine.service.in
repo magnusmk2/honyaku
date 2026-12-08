@@ -5,6 +5,7 @@ Documentation=file://@HONYAKU_DIR@/README.md
 [Service]
 WorkingDirectory=@ENGINE_DIR@
 # Translation requests go to honyaku's proxy, which adds page context and calls the real model.
+Environment=PYTHONUNBUFFERED=1
 Environment=CUSTOM_OPENAI_API_BASE=http://127.0.0.1:5010/v1 CUSTOM_OPENAI_MODEL=honyaku CUSTOM_OPENAI_API_KEY=local
 # --nonce None: upstream's server never sends the nonce its worker checks (server/main.py, 2026-11-18).
 # Both listen on 127.0.0.1 only. --models-ttl frees GPU memory after 15 idle minutes.

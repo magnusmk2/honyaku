@@ -16,6 +16,16 @@ speech bubbles like a scanlation. Built for manga on Hyprland, with local models
 4. The finished image is shown on a layer-shell surface exactly over the original. Click, scroll, any key or
    `Super+Y` again hides it. Pages are cached, so going back to a page is instant.
 
+## Install
+
+```
+sudo pacman -S --needed uv git base-devel grim slurp libnotify gtk4 gtk4-layer-shell python-gobject
+./install.sh                 # engine at a tested commit, venv, user services, settings; safe to re-run
+./install.sh --print-binds   # the Hyprland keybind lines
+```
+Then set `[llm] url` and `model` in `~/.config/honyaku/config.toml`. Without an NVIDIA GPU use
+`HONYAKU_TORCH_INDEX=https://download.pytorch.org/whl/cpu ./install.sh` (slow).
+
 ## Commands
 
 ```
@@ -40,8 +50,18 @@ Logs: `journalctl --user -u honyaku -f` shows every line and its translation; `-
 ```
 python3 -m unittest tests/test_core.py          # prompt, parsing and context rules
 uvx ruff check --select E,F,W,B --line-length 120 honyaku tests bin/honyaku
-tests/container/                                # click test in a disposable sway desktop (see start.sh)
+tests/container/      # quick click test: sway desktop, stand-in engine (capture grayscaled + red frame)
+tests/cachyos/        # end-to-end: clean CachyOS image, install.sh, real engine on the GPU, real units
 ```
 
-The container test uses a stand-in engine that returns the capture grayscaled with a red frame, so overlay
-alignment can be checked pixel for pixel against the original.
+End-to-end (rootless Podman, NVIDIA userspace matching the host driver):
+```
+cd tests/cachyos
+podman build -t honyaku-cachyos-base --build-arg NVIDIA_VERSION=$(pacman -Q nvidia-utils | awk '{print $2}') -f Containerfile.base .
+git -C ../.. archive -o tests/cachyos/honyaku.tar HEAD && podman build -t honyaku-cachyos -f Containerfile .
+./start.sh SAMPLES_DIR          # pages: ja_E06P02-04.jpg, en_E06P02.jpg (Pepper&Carrot ep. 6, CC-BY)
+./sync.sh                       # optional: apply the working tree via install.sh
+./run_tests.sh OUT_DIR [real]   # real: REAL_LLM_URL / REAL_LLM_MODEL
+```
+Real Hyprland cannot run here (nested, aquamarine finds no allocator), so the desktop is GPU-rendered headless
+sway with a `hyprctl` stand-in; Hyprland itself only validates the keybind syntax.

@@ -1,4 +1,4 @@
-"""Shows the image named in /tmp/page-path in a plain window; SIGUSR1 reloads it (a page turn)."""
+"""Shows the image in /tmp/page-path fitted with aspect kept, like a reader; SIGUSR1 reloads it (page turn)."""
 
 import signal
 import gi
@@ -8,7 +8,7 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 app = Gtk.Application(application_id="test.viewer", flags=Gio.ApplicationFlags.NON_UNIQUE)
 pic = Gtk.Picture()
-pic.set_content_fit(Gtk.ContentFit.FILL)
+pic.set_content_fit(Gtk.ContentFit.CONTAIN)
 
 
 def load():

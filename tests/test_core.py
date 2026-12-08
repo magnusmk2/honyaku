@@ -66,5 +66,21 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(h.render(), "new  =>  NEW")
 
 
+class EngineConfig(unittest.TestCase):
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (1600).to_bytes(4, "big") + (1000).to_bytes(4, "big")
+
+    def test_png_size(self):
+        self.assertEqual(core.png_size(self.PNG), (1600, 1000))
+        with self.assertRaises(ValueError):
+            core.png_size(b"GIF89a" + bytes(30))
+
+    def test_upscale_small_only(self):
+        base = {"upscale": {"upscaler": "esrgan", "upscale_ratio": None}, "ocr": {"ocr": "48px"}}
+        self.assertEqual(core.engine_config(base, 1000, 1400)["upscale"]["upscale_ratio"], 2)
+        self.assertIsNone(core.engine_config(base, 2000, 1400)["upscale"]["upscale_ratio"])
+        self.assertIsNone(core.engine_config(base, 1000, 0)["upscale"]["upscale_ratio"])
+        self.assertIsNone(base["upscale"]["upscale_ratio"])  # base left unchanged
+
+
 if __name__ == "__main__":
     unittest.main()

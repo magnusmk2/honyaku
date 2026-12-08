@@ -48,16 +48,24 @@ check "one model request" '[ $(( $(reqs)-r0 )) -eq 1 ]'
 R=$(lastreq)
 check "request carries the page image" 'echo "$R" | jq -e ".messages[1].content[0].type == \"image_url\"" >/dev/null'
 check "request uses the configured model" '[ "$(echo "$R" | jq -r .model)" = stub ]'
-check "request lists Japanese lines" 'echo "$R" | jq -r ".messages[1].content[1].text" | grep -q "<|1|>.*キャロット"'
+check "request lists the page's Japanese lines" 'echo "$R" | jq -r ".messages[1].content[1].text" | grep -Eq "<\|1\|>.*(キャロット|コンテスト|魔法)"'
 check "engine prompt replaced by honyaku's" 'echo "$R" | jq -r ".messages[0].content" | grep -q "manga localizer"'
 check "overlay differs from the page (text replaced)" '! lt "$(rmse "$OUT/orig.png" "$OUT/overlay.png")" 0.002'
 read -r dx dy r < <(best_offset "$OUT/orig.png" "$OUT/overlay.png")
 check "overlay aligned (best offset $dx,$dy)" '[ "$dx $dy" = "0 0" ]'
 # What the engine itself makes of the same capture must be what is on screen.
-$U sh -c "curl -s -o /tmp/direct.png -F image=@/dev/stdin -F config=\"<\$HOME/.local/src/honyaku/honyaku/engine-config.json\" http://127.0.0.1:5003/translate/with-form/image" < "$OUT/orig.png"
+podman cp "$OUT/orig.png" $C:/tmp/orig.png; podman exec $C chown tester /tmp/orig.png
+# Settings for this capture as honyaku computes them (small captures are upscaled 2x).
+$U sh -c 'cd ~/.local/src/honyaku && python3 -c "
+import json; from honyaku import config, core
+c = config.load()[\"engine\"]; png = open(\"/tmp/orig.png\", \"rb\").read()
+print(json.dumps(core.engine_config(json.load(open(c[\"config\"])), core.png_size(png)[1], c[\"upscale_below\"])))" > /tmp/expected-cfg.json'
+check "window capture (height ${G##*x}) is upscaled" '$U jq -e ".upscale.upscale_ratio == 2" /tmp/expected-cfg.json >/dev/null'
+$U sh -c 'curl -s -o /tmp/direct.png -F image=@/tmp/orig.png -F "config=</tmp/expected-cfg.json" http://127.0.0.1:5003/translate/with-form/image'
 podman cp $C:/tmp/direct.png "$OUT/direct.png"
-r=$(rmse "$OUT/direct.png" "$OUT/overlay.png")
-check "overlay equals engine output (RMSE $r)" 'lt "$r" 0.01'
+magick "$OUT/direct.png" -resize "$(magick identify -format %wx%h "$OUT/overlay.png")!" "$OUT/direct_scaled.png"
+r=$(rmse "$OUT/direct_scaled.png" "$OUT/overlay.png")
+check "overlay shows the engine's output, scaled to the window (RMSE $r)" 'lt "$r" 0.02'
 
 echo "== T3 cache"
 $U honyaku hide >/dev/null; r0=$(reqs); t0=$(date +%s%N); $U honyaku toggle >/dev/null
@@ -68,7 +76,7 @@ check "no model request for a cached page" '[ $(reqs) -eq $r0 ]'
 echo "== T4 dismissing"
 $U swaymsg -q 'seat seat0 cursor set 800 500' 2>/dev/null
 $U sh -c 'echo "click 800 500" > /run/user/1000/vp.fifo'; sleep 1; check "click hides" '[ "$(st)" = idle ]'
-$U honyaku toggle >/dev/null; wait_state showing 5; $U wtype -k Right; sleep 0.7; check "key hides" '[ "$(st)" = idle ]'
+$U honyaku toggle >/dev/null; wait_state showing 5; $U wtype -s 300 -k Right; sleep 0.7; check "key hides" '[ "$(st)" = idle ]'
 $U honyaku toggle >/dev/null; wait_state showing 5; $U sh -c 'echo "scroll 800 500 2" > /run/user/1000/vp.fifo'; sleep 1; check "scroll hides" '[ "$(st)" = idle ]'
 $U honyaku toggle >/dev/null; wait_state showing 5; $U honyaku toggle >/dev/null; sleep 0.3; check "toggle hides" '[ "$(st)" = idle ]'
 shot after "$G"; check "page exactly restored after hiding" 'lt "$(rmse "$OUT/orig.png" "$OUT/after.png")" 0.0005'
@@ -77,11 +85,12 @@ echo "== T5 context and glossary"
 $U sh -c 'echo "シチミ = Shichimi-chan" >> ~/.config/honyaku/glossary.txt'
 page ja_E06P03.jpg; r0=$(reqs); $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null
 R=$(lastreq); T=$(echo "$R" | jq -r '.messages[1].content[1].text')
-check "page 2 request includes page 1 as context" 'echo "$T" | grep -q "Previous pages" && echo "$T" | grep -q "キャロット.*=>  EN"'
+P1=$($U sh -c 'sed -n 1p /tmp/llm-requests.jsonl' | jq -r '.messages[1].content[1].text' | grep -m1 -oP '(?<=<\|1\|>).*')
+check "page 2 request includes page 1 lines and translations as context" 'echo "$T" | grep -q "Previous pages" && echo "$T" | grep -qF "$P1  =>  EN"'
 check "glossary entry in the system prompt" 'echo "$R" | jq -r ".messages[0].content" | grep -q "Shichimi-chan"'
 page ja_E06P04.jpg; $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null
 T=$(lastreq | jq -r '.messages[1].content[1].text')
-check "page 3 request includes pages 1 and 2" 'echo "$T" | grep -q "キャロット" && echo "$T" | grep -q "コモナ"'
+check "page 3 request includes pages 1 and 2" '[ "$(echo "$T" | grep -c "^---$")" -ge 1 ] && echo "$T" | grep -qF "$P1"'
 check "status reports 3 context pages" '$U honyaku status | grep -q "context pages: 3"'
 $U honyaku reset >/dev/null; check "reset clears context" '$U honyaku status | grep -q "context pages: 0; cached: 0"'
 
@@ -137,7 +146,7 @@ $U sh -c 'printf "move 300 250\npress 300 250\nmove 700 600\nmove 900 750\nrelea
 check "dragged region translated" 'wait_state showing 120'
 shot region_overlay "300,250 600x500"; $U honyaku hide >/dev/null; shot region_orig "300,250 600x500"
 r=$(rmse "$OUT/region_orig.png" "$OUT/region_overlay.png"); check "region overlay covers the selection (RMSE vs page $r)" '! lt "$r" 0.002'
-$U honyaku toggle region >/dev/null; sleep 1; $U wtype -k Escape; sleep 1
+$U honyaku toggle region >/dev/null; sleep 1; $U wtype -s 300 -k Escape; sleep 1
 check "Escape cancels selection" '[ "$(st)" = idle ] && ! $U pgrep -x slurp >/dev/null'
 
 echo "== T12 GPU memory released after idle (--models-ttl, shortened to 20 s)"

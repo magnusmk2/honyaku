@@ -32,4 +32,5 @@ $U sh -c 'rm -f /run/user/1000/vp.fifo; mkfifo /run/user/1000/vp.fifo'
 $U systemd-run -q --user --unit=vpointer python3 -I /opt/vp/vpointer.py /run/user/1000/vp.fifo
 $U systemctl --user enable -q --now honyaku-engine honyaku
 for i in $(seq 60); do $U test -S /run/user/1000/honyaku.sock && break; sleep 0.5; done
-echo "up"
+for i in $(seq 120); do $U curl -sf -o /dev/null -X POST http://127.0.0.1:5003/queue-size && break; sleep 0.5; done
+echo "up (engine answered after ~$((i/2))s)"

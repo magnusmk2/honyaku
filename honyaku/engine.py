@@ -8,6 +8,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import core
+
 
 @dataclass
 class Region:
@@ -73,7 +75,8 @@ def capture(region: Region) -> bytes:
 
 def translate_image(png: bytes, engine: dict) -> bytes:
     """Send a screenshot to the engine; get the translated, re-lettered image back."""
-    config = Path(engine["config"]).expanduser().read_text()
+    base = json.loads(Path(engine["config"]).expanduser().read_text())
+    config = json.dumps(core.engine_config(base, core.png_size(png)[1], int(engine.get("upscale_below", 0))))
     boundary = uuid.uuid4().hex
     body = b"".join([
         f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="page.png"\r\n'
@@ -89,6 +92,11 @@ def translate_image(png: bytes, engine: dict) -> bytes:
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")[:300]
         raise RuntimeError(f"engine error {e.code}: {detail}") from None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ConnectionRefusedError):
+            raise RuntimeError("The engine is not running yet. It takes about 10 s to start after login; "
+                               "check: systemctl --user status honyaku-engine") from None
+        raise
     if not data.startswith(b"\x89PNG"):
         raise RuntimeError("engine returned no image: " + data[:200].decode(errors="replace"))
     return data
