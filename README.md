@@ -74,6 +74,7 @@ honyaku status                           # what each monitor is doing
 | `[llm] url`, `model`, `api_key` | | the model server |
 | `[llm] vision` | `true` | send a picture of the page with the text |
 | `[llm] vision_size` | `768` | longest side of that picture (larger costs prompt time) |
+| `[llm] parallel` | `3` | busy pages are split into this many requests at once (needs a server with parallel slots; 1 = off) |
 | `[translation] honorifics` | `keep` | `keep` (-san, senpai) or `drop` (localize them) |
 | `[translation] context_pages` | `3` | previous pages given as context |
 | `[engine] upscale_below` | `1400` | captures shorter than this (px) are upscaled 2x before OCR |

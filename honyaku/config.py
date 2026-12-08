@@ -16,6 +16,7 @@ DEFAULTS = {
         "vision": True,          # send the page image so the model sees speakers and tone
         "vision_size": 768,      # longest side of that image; larger costs prompt time (1280 px: +0.7 s)
         "temperature": 0.3,
+        "parallel": 3,           # busy pages are split into up to this many requests at once; 1 = never
         "timeout": 180,
     },
     "translation": {

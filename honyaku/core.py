@@ -89,7 +89,7 @@ class History:
 
 def build_messages(lines: list[str], ids: list[int], history: History, *, glossary: str = "",
                    honorifics: str = "keep", image_url: str | None = None, room: dict[str, int] | None = None,
-                   json_answer: bool = True) -> list[dict]:
+                   json_answer: bool = True, page: list[int] | None = None) -> list[dict]:
     """Chat messages for translating lines[i] for each i in ids (0-based). room: characters of lettering space
     by source line."""
     gloss = f"\nGlossary (always use these renderings):\n{glossary.strip()}\n" if glossary.strip() else ""
@@ -101,6 +101,8 @@ def build_messages(lines: list[str], ids: list[int], history: History, *, glossa
         parts.append("Previous pages, already translated (context only, do not repeat):\n" + ctx)
     if image_url:
         parts.append("The attached image is the current page, for context: speakers, expressions, situation.")
+    if page and set(page) != set(ids):  # a share of a busy page: show the whole page, translate only this share
+        parts.append("All lines on this page (context only):\n" + "\n".join(f"<|{i + 1}|>{lines[i]}" for i in page))
     parts.append("Translate these lines from the current page:\n" + "\n".join(f"<|{i + 1}|>{lines[i]}" for i in ids))
     sized = [f"{i + 1}: {room[lines[i]]}" for i in ids if room and lines[i] in room]
     if sized:
@@ -110,6 +112,13 @@ def build_messages(lines: list[str], ids: list[int], history: History, *, glossa
     if image_url:
         content = [{"type": "image_url", "image_url": {"url": image_url}}, {"type": "text", "text": text}]
     return [{"role": "system", "content": system}, {"role": "user", "content": content}]
+
+
+def split_lines(ids: list[int], parts: int, min_share: int = 6) -> list[list[int]]:
+    """Consecutive shares of a page's lines for parallel requests: no share smaller than min_share lines."""
+    k = max(1, min(parts, len(ids) // min_share))
+    size = -(-len(ids) // k)
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
 
 
 def answer_schema(ids: list[int]) -> dict:

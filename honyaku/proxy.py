@@ -62,16 +62,29 @@ class Session:
             history = core.History(self.history.max_pages, self.history.max_chars, list(self.history.pages))
             image = self.image_url if self.cfg["llm"].get("vision") else None
         rooms = {lines[i]: room[i] for i in ids if room and i < len(room) and room[i]}
-        want = {i + 1 for i in ids}
+        glossary = self.glossary()
+        shares = core.split_lines(ids, int(self.cfg["llm"].get("parallel", 1)))
         got: dict[int, str] = {}
-        for attempt_image in ([image, None] if image else [None]):
-            msgs = core.build_messages(lines, ids, history, glossary=self.glossary(), room=rooms,
-                                       honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image,
-                                       json_answer=self.json_ok)
-            got = {k: v for k, v in core.parse_reply(self._answer(msgs, ids)).items() if k in want}
-            if len(got) >= len(want):
-                break
-            log.warning("model answered %d of %d lines; retrying", len(got), len(want))
+        if len(shares) == 1:
+            got = self._translate_share(lines, ids, ids, history, glossary, rooms, image)
+        else:  # busy page: the model server writes several shares at once (continuous batching)
+            results: list[dict] = [{} for _ in shares]
+            errors: list[Exception] = []
+
+            def run(k: int, share: list[int]) -> None:
+                try:
+                    results[k] = self._translate_share(lines, share, ids, history, glossary, rooms, image)
+                except Exception as e:
+                    errors.append(e)
+            threads = [threading.Thread(target=run, args=(k, sh)) for k, sh in enumerate(shares)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            if errors and not any(results):
+                raise errors[0]
+            for r in results:
+                got.update(r)
         with self.lock:
             self.history.add(core.Page([lines[i] for i in ids], [got.get(i + 1, lines[i]) for i in ids]))
             self.last_used = time.time()
@@ -80,6 +93,19 @@ class Session:
         for i in ids:
             log.info("%s  =>  %s", lines[i], got.get(i + 1, "(untranslated)"))
         return [got.get(i + 1) for i in range(len(lines))]
+
+    def _translate_share(self, lines, share, page, history, glossary, rooms, image) -> dict[int, str]:
+        want = {i + 1 for i in share}
+        got: dict[int, str] = {}
+        for attempt_image in ([image, None] if image else [None]):
+            msgs = core.build_messages(lines, share, history, glossary=glossary, room=rooms, page=page,
+                                       honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image,
+                                       json_answer=self.json_ok)
+            got = {k: v for k, v in core.parse_reply(self._answer(msgs, share)).items() if k in want}
+            if len(got) >= len(want):
+                break
+            log.warning("model answered %d of %d lines; retrying", len(got), len(want))
+        return got
 
     def _answer(self, messages: list[dict], ids: list[int]) -> str:
         """Ask for a JSON answer held to a schema (grammar-constrained on llama.cpp); if the server refuses

@@ -54,6 +54,19 @@ class Messages(unittest.TestCase):
         self.assertEqual(msgs[1]["content"][0]["type"], "image_url")
 
 
+class Split(unittest.TestCase):
+    def test_shares(self):
+        self.assertEqual(core.split_lines(list(range(5)), 3), [list(range(5))])        # too few to split
+        self.assertEqual(core.split_lines(list(range(12)), 3), [list(range(6)), list(range(6, 12))])
+        self.assertEqual([len(x) for x in core.split_lines(list(range(21)), 3)], [7, 7, 7])
+        self.assertEqual(core.split_lines(list(range(21)), 1), [list(range(21))])
+
+    def test_share_sees_whole_page(self):
+        msgs = core.build_messages(["あ", "い", "う"], [2], core.History(), page=[0, 1, 2])
+        self.assertIn("All lines on this page (context only):\n<|1|>あ\n<|2|>い\n<|3|>う", msgs[1]["content"])
+        self.assertIn("Translate these lines from the current page:\n<|3|>う", msgs[1]["content"])
+
+
 class HistoryTest(unittest.TestCase):
     def test_limits_and_dedupe(self):
         h = core.History(max_pages=2)
