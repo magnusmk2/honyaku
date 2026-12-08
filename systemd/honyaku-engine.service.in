@@ -5,8 +5,8 @@ Documentation=file://@HONYAKU_DIR@/README.md
 [Service]
 WorkingDirectory=@ENGINE_DIR@
 Environment=PYTHONPATH=@HONYAKU_DIR@:@ENGINE_DIR@ PYTHONUNBUFFERED=1
-# Translation requests go to honyaku's proxy, which adds page context and calls the real model.
-Environment=CUSTOM_OPENAI_API_BASE=http://127.0.0.1:5010/v1 CUSTOM_OPENAI_MODEL=honyaku CUSTOM_OPENAI_API_KEY=local
+# Lines to translate go to honyaku's translator in the overlay daemon (page context, glossary, the model).
+Environment=HONYAKU_TRANSLATOR=http://127.0.0.1:5010
 # Idle models leave GPU memory after this many seconds.
 Environment=HONYAKU_MODELS_TTL=900
 ExecStart=@ENGINE_DIR@/.venv/bin/python -m honyaku.engine_host

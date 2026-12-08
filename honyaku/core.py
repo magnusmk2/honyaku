@@ -1,9 +1,7 @@
 """Pure translation rules: no I/O, so they can be unit-tested directly.
 
-The engine (manga-image-translator, translator "custom_openai") sends one chat
-request per page whose last user message lists the page's text in reading
-order as "<|1|>text\n<|2|>text...". It expects the same numbering back.
-We throw its prompt away and build our own, with page context and a glossary.
+The engine host sends a page's lines in reading order; we ask the model with our own prompt
+(page context, glossary, lettering room) and parse its answer.
 """
 from __future__ import annotations
 
@@ -12,7 +10,6 @@ import re
 from dataclasses import dataclass, field
 
 JP_RE = re.compile(r"[぀-ヿ㐀-䶿一-鿿ｦ-ﾟ々〆]")
-_QUERY_RE = re.compile(r"<\|(\d+)\|>(.*?)(?=<\|\d+\|>|\Z)", re.S)
 # Models sometimes drop the pipes ("<1>") or add spaces; accept those too.
 # Line markers as models write them: "<|1|>", "<1>", "< |1| >", and "<|16|" with the ">" lost.
 # Without a pipe the ">" is required, so a "<3" heart in a translation is not a marker.
@@ -22,14 +19,6 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 
 def has_japanese(text: str) -> bool:
     return bool(JP_RE.search(text))
-
-
-def parse_queries(prompt: str) -> list[str]:
-    """Lines of the engine's prompt, in order. Template text before <|1|> is ignored."""
-    items = [t.strip() for _, t in _QUERY_RE.findall(prompt)]
-    while items and not items[-1]:  # a trailing "<|1|>" answer prefix
-        items.pop()
-    return items
 
 
 SYSTEM_PROMPT = """You are a professional manga localizer translating Japanese into natural, idiomatic English, \
@@ -152,12 +141,6 @@ def parse_reply(text: str) -> dict[int, str]:
         if body and num not in out:
             out[num] = body
     return out
-
-
-def assemble(lines: list[str], translated: dict[int, str]) -> str:
-    """Reply in the engine's format. Lines with no translation are returned unchanged:
-    the engine then leaves them untouched on the page (it drops identical lines)."""
-    return "\n".join(f"<|{i + 1}|>{translated.get(i + 1, line)}" for i, line in enumerate(lines))
 
 
 def image_size(data: bytes) -> tuple[int, int]:

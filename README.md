@@ -87,12 +87,17 @@ manga-ocr. That file is read on every translation; changes to `config.toml` need
 
 1. The daemon (`honyaku.service`, GTK 4 + gtk4-layer-shell) captures the screen with `grim`.
 2. The engine host (`honyaku-engine.service`, [`honyaku/engine_host.py`](honyaku/engine_host.py)) runs
-   manga-image-translator in one process on the GPU: text detection, OCR (vertical Japanese too), LaMa inpainting
-   and lettering. It replaces upstream's server + worker pair, which cost about 2 s per 4K screen.
-3. The engine's model requests go to honyaku's proxy (`127.0.0.1:5010`), which replaces the engine's prompt with
-   its own: the page's lines together, the page picture, the previous pages and the glossary. Text that is not
-   Japanese goes back unchanged, so the engine leaves it alone; if nothing was translated, nothing is shown.
-4. The result is shown on a layer-shell surface exactly over the original.
+   manga-image-translator in one process on the GPU: text detection, OCR (vertical Japanese too) and LaMa
+   inpainting. It replaces upstream's server + worker pair, which cost about 2 s per 4K screen.
+3. Before translating, it finds the space each text may be lettered in ([`honyaku/layout.py`](honyaku/layout.py)):
+   its bubble or caption box, or modest room over open art. Texts split from one block share a space, and spaces
+   never overlap. It sends the lines and the room each has (in characters) to honyaku's translator
+   (`127.0.0.1:5010`, in the daemon), which asks the model for JSON (grammar-constrained where the server supports
+   it) with the page picture, the previous pages and the glossary. Text that is not Japanese is left alone; if
+   nothing was translated, nothing is shown.
+4. The English is fitted into each space: the largest size at which it wraps inside the space's shape, sizes kept
+   consistent across the page, then lettered with a fallback font for symbols.
+5. The result is shown on a layer-shell surface exactly over the original.
 
 Measured on an RTX 5090 with the model on a separate server: 3.2 s (1440p) to 3.9 s (4K) per screen in the engine,
 of which about 1.7 s is the model writing the English.

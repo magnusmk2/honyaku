@@ -30,10 +30,10 @@ FONTS = os.path.join(BASE_PATH, "fonts")
 
 
 class HonyakuTranslator(MangaTranslator):
-    """The upstream pipeline with honyaku's lettering: each text's space is found before translation (so the
-    model can be told how much room each line has) and the English is fitted into it at rendering."""
+    """The upstream pipeline with honyaku's translation and lettering: each text's space is found first, the lines
+    and the room each has go to honyaku's translator, and the English is fitted into those spaces."""
 
-    proxy_url = os.environ.get("CUSTOM_OPENAI_API_BASE", "http://127.0.0.1:5010/v1").rsplit("/v1", 1)[0]
+    translator_url = os.environ.get("HONYAKU_TRANSLATOR", "http://127.0.0.1:5010")
     font = layout.Lettering(os.path.join(FONTS, "anime_ace_3.ttf"), os.path.join(FONTS, "Arial-Unicode-Regular.ttf"))
     input_height = 0
 
@@ -42,34 +42,39 @@ class HonyakuTranslator(MangaTranslator):
 
     async def _run_text_translation(self, config, ctx):
         regions = ctx.text_regions or []
-        if regions:
-            boxes = [tuple(int(v) for v in r.xyxy) for r in regions]
-            glyphs = [max(8, int(r.font_size)) for r in regions]
-            spaces = layout.find_spaces(ctx.img_rgb, ctx.mask_raw, boxes, glyphs)
-            room = {}
-            hints = layout.budgets(spaces, glyphs, [r.text for r in regions], self._scale(ctx))
-            for r, sp, chars in zip(regions, spaces, hints, strict=True):
-                r.honyaku_space = sp
-                room[r.text] = chars
-            _post_json(self.proxy_url + "/honyaku/room", room)
-        return await super()._run_text_translation(config, ctx)
+        if not regions:
+            return []
+        boxes = [tuple(int(v) for v in r.xyxy) for r in regions]
+        glyphs = [max(8, int(r.font_size)) for r in regions]
+        spaces = layout.find_spaces(ctx.img_rgb, ctx.mask_raw, boxes, glyphs)
+        lines = [r.text for r in regions]
+        room = layout.budgets(spaces, glyphs, lines, self._scale(ctx))
+        reply = await asyncio.to_thread(_post_json, self.translator_url + "/translate", {"lines": lines, "room": room})
+        kept = []
+        for r, sp, text in zip(regions, spaces, reply["translations"], strict=True):
+            r.honyaku_space, r.translation = sp, (text or "").strip()
+            r.target_lang = config.translator.target_lang
+            if r.translation and r.translation != r.text.strip():  # nothing to letter: leave the original as it is
+                kept.append(r)
+        return kept
 
     async def _run_text_rendering(self, config, ctx):
-        regions = [r for r in (ctx.text_regions or []) if getattr(r, "honyaku_space", None) is not None]
+        regions = ctx.text_regions or []
         if not regions:
-            return await super()._run_text_rendering(config, ctx)
+            return ctx.img_inpainted
         page, _ = layout.letter_page(ctx.img_inpainted, ctx.img_rgb, ctx.mask_raw, regions, self.font,
                                      self._scale(ctx), [r.honyaku_space for r in regions])
         return page
 
 
-def _post_json(url: str, obj) -> None:
+def _post_json(url: str, obj) -> dict:
+    data = json.dumps(obj, ensure_ascii=False).encode()
+    req = urllib.request.Request(url, data, {"Content-Type": "application/json"})
     try:
-        req = urllib.request.Request(url, json.dumps(obj, ensure_ascii=False).encode(),
-                                     {"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=5).close()
-    except OSError as e:  # only a hint for the translator
-        log.warning("could not send lettering space to the proxy: %s", e)
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("translation failed: " + json.loads(e.read() or b"{}").get("error", str(e))) from None
 
 
 def make_app(translator: HonyakuTranslator) -> web.Application:

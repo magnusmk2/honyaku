@@ -1,5 +1,5 @@
-"""OpenAI-compatible endpoint for the engine. It replaces the engine's prompt with ours
-(page image, previous pages, glossary) and forwards the request to the real model."""
+"""The translator: the engine host sends a page's lines (with the lettering room each has), and this asks the model
+with honyaku's prompt (page image, previous pages, glossary) and returns the translations."""
 from __future__ import annotations
 
 import json
@@ -20,14 +20,12 @@ class Session:
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        t = cfg["translation"]
-        self.history = core.History(max_pages=int(t["context_pages"]))
+        self.history = core.History(max_pages=int(cfg["translation"]["context_pages"]))
         self.image_url: str | None = None
         self.last_used = 0.0
         self.sent = 0         # Japanese lines sent / translated for the current capture (reset per capture)
         self.translated = 0
-        self.room: dict[str, int] = {}   # lettering space per source line, from the engine host (per capture)
-        self.json_ok = True              # False once the model server refuses response_format json_schema
+        self.json_ok = True   # False once the model server refuses response_format json_schema
         self.lock = threading.Lock()
 
     def glossary(self) -> str:
@@ -53,23 +51,21 @@ class Session:
         with self.lock:
             self.history.clear()
 
-    def translate(self, prompt: str) -> str:
-        lines = core.parse_queries(prompt)
+    def translate(self, lines: list[str], room: list[int] | None = None) -> list[str | None]:
+        """Translations for each line (None where there is nothing to translate or the model gave nothing)."""
         ids = [i for i, line in enumerate(lines) if core.has_japanese(line)]
         if not ids:
-            return core.assemble(lines, {})
-        llm = self.cfg["llm"]
+            return [None] * len(lines)
         with self.lock:
-            idle_min = (time.time() - self.last_used) / 60
-            if idle_min > float(self.cfg["translation"]["reset_after_minutes"]):
+            if self.idle_seconds() / 60 > float(self.cfg["translation"]["reset_after_minutes"]):
                 self.history.clear()
             history = core.History(self.history.max_pages, self.history.max_chars, list(self.history.pages))
-            image = self.image_url if llm.get("vision") else None
+            image = self.image_url if self.cfg["llm"].get("vision") else None
+        rooms = {lines[i]: room[i] for i in ids if room and i < len(room) and room[i]}
         want = {i + 1 for i in ids}
         got: dict[int, str] = {}
-        room = dict(self.room)
         for attempt_image in ([image, None] if image else [None]):
-            msgs = core.build_messages(lines, ids, history, glossary=self.glossary(), room=room,
+            msgs = core.build_messages(lines, ids, history, glossary=self.glossary(), room=rooms,
                                        honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image,
                                        json_answer=self.json_ok)
             got = {k: v for k, v in core.parse_reply(self._answer(msgs, ids)).items() if k in want}
@@ -83,7 +79,7 @@ class Session:
             self.translated += len(got)
         for i in ids:
             log.info("%s  =>  %s", lines[i], got.get(i + 1, "(untranslated)"))
-        return core.assemble(lines, got)
+        return [got.get(i + 1) for i in range(len(lines))]
 
     def _answer(self, messages: list[dict], ids: list[int]) -> str:
         """Ask for a JSON answer held to a schema (grammar-constrained on llama.cpp); if the server refuses
@@ -124,51 +120,30 @@ class Session:
 
 
 def serve(session: Session, port: int) -> ThreadingHTTPServer:
+    """POST /translate {"lines": [...], "room": [...]} -> {"translations": [... or null]}"""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
 
         def _send(self, code: int, obj: dict) -> None:
-            data = json.dumps(obj).encode()
+            data = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
-        def do_GET(self):
-            if self.path.rstrip("/").endswith("/models"):
-                self._send(200, {"object": "list", "data": [{"id": "honyaku", "object": "model"}]})
-            else:
-                self._send(404, {"error": "not found"})
-
         def do_POST(self):
-            if self.path.rstrip("/") == "/honyaku/room":  # from the engine host, before it asks for translations
-                try:
-                    room = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                    session.room = {str(k): int(v) for k, v in room.items()}
-                except (ValueError, AttributeError) as e:
-                    return self._send(400, {"error": str(e)})
-                return self._send(200, {"ok": True})
-            if not self.path.rstrip("/").endswith("/chat/completions"):
-                return self._send(404, {"error": {"message": "not found"}})
+            if self.path.rstrip("/") != "/translate":
+                return self._send(404, {"error": "not found"})
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                user = [m for m in req.get("messages", []) if m.get("role") == "user"]
-                content = user[-1]["content"] if user else ""
-                if isinstance(content, list):
-                    content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-                text = session.translate(content)
-            except Exception as e:  # report to the engine, which retries and then gives up
+                out = session.translate([str(x) for x in req["lines"]], req.get("room"))
+            except Exception as e:
                 log.exception("translation failed")
-                return self._send(502, {"error": {"message": str(e), "type": "upstream_error"}})
-            self._send(200, {
-                "id": "honyaku-%d" % time.time_ns(), "object": "chat.completion", "created": int(time.time()),
-                "model": "honyaku",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-            })
+                return self._send(502, {"error": str(e)})
+            self._send(200, {"translations": out})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True, name="proxy").start()
+    threading.Thread(target=server.serve_forever, daemon=True, name="translator").start()
     return server

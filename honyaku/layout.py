@@ -305,14 +305,15 @@ class Rows:
         right_part = mask[:, cx:]
         lgap = np.where(left_part.all(axis=1), left_part.shape[1], np.argmin(left_part, axis=1))
         rgap = np.where(right_part.all(axis=1), right_part.shape[1], np.argmin(right_part, axis=1))
-        self.left = np.where(on, cx - lgap + 1, cx)
-        self.right = np.where(on, cx + rgap, cx)
+        # Plain lists: max/min over short slices is much faster than numpy calls in the fitting loop.
+        self.left = np.where(on, cx - lgap + 1, cx).tolist()
+        self.right = np.where(on, cx + rgap, cx).tolist()
         self.h = h
 
     def span(self, r0: int, r1: int) -> tuple[int, int]:
         if r0 < 0 or r1 > self.h or r0 >= r1:
             return 0, 0
-        s, e = int(self.left[r0:r1].max()), int(self.right[r0:r1].min())
+        s, e = max(self.left[r0:r1]), min(self.right[r0:r1])
         return (s, e) if e > s else (0, 0)
 
 
@@ -402,10 +403,14 @@ def _try(sp: Space, words, font: Lettering, size: int, lead: float, cx: float, c
     measure = lambda t: font.width(t, size)  # noqa: E731
     rows = sp.rows
     max_lines = int(sp.mask.shape[0] / lh) + 1 if not force else len(words)
+    # Fewer lines than the text's width over the widest line cannot work: start there, not at one line.
+    bands = range(0, sp.mask.shape[0], max(1, int(lh)))
+    widest = max((e - s for s, e in (rows.span(int(r), int(r + lh)) for r in bands)), default=0) * FILL
+    first = max(1, int(measure(" ".join(w.lstrip("\0") for w in words)) / widest)) if widest > 0 else 1
     if force:  # keep to the space's own width; lines may run past its top and bottom
         cols = np.flatnonzero(sp.mask.any(axis=0))
         wide = (int(cols[0]), int(cols[-1]) + 1) if len(cols) else (0, sp.mask.shape[1])
-    for n in range(1, max(1, max_lines) + 1):
+    for n in range(min(first, max(1, max_lines)), max(1, max_lines) + 1):
         top = cy - n * lh / 2
         spans = [rows.span(int(top + i * lh), int(top + (i + 1) * lh)) for i in range(n)]
         if force:
@@ -482,7 +487,7 @@ def letter_page(inpainted: np.ndarray, original: np.ndarray, text_mask: np.ndarr
     page = Image.fromarray(inpainted)
     draw = ImageDraw.Draw(page)
     for m, lay in zip(blocks, layouts, strict=True):
-        fg, bg = (tuple(int(c) for c in v) for v in regions[m[0]].get_font_colors())
+        fg, bg = _colours(regions[m[0]])
         sw = max(1, round(lay.size * 0.09))
         asc = font.font(lay.size).getmetrics()[0]
         for i, line in enumerate(lay.lines):
@@ -490,6 +495,16 @@ def letter_page(inpainted: np.ndarray, original: np.ndarray, text_mask: np.ndarr
             x = lay.centres[i] - font.width(line, lay.size) / 2
             font.draw(draw, x, y, line, lay.size, fg, bg, sw)
     return np.asarray(page), layouts
+
+
+def _colours(region) -> tuple[tuple, tuple]:
+    """Text and outline colours read from the original lettering; if they are too alike to read, use black on
+    white or white on black (a cheap check: upstream's own converts every colour to Lab)."""
+    fg = tuple(int(c) for c in region.fg_colors)
+    bg = tuple(int(c) for c in region.bg_colors)
+    if sum(abs(a - b) for a, b in zip(fg, bg, strict=True)) < 90:
+        bg = (255, 255, 255) if sum(fg) < 384 else (0, 0, 0)
+    return fg, bg
 
 
 def budgets(spaces: list[Space], glyphs: list[int], sources: list[str], scale: float = 1.0) -> list[int]:

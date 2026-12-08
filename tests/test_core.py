@@ -3,18 +3,6 @@ import unittest
 from honyaku import core
 
 
-class ParseQueries(unittest.TestCase):
-    def test_engine_prompt(self):
-        prompt = "Translate into English.\nOriginal:\n<|1|>おい！\n<|2|>待てよ…\n<|3|>ABC\n<|1|>"
-        self.assertEqual(core.parse_queries(prompt), ["おい！", "待てよ…", "ABC"])
-
-    def test_multiline_query(self):
-        self.assertEqual(core.parse_queries("<|1|>一行目\n二行目\n<|2|>次"), ["一行目\n二行目", "次"])
-
-    def test_empty(self):
-        self.assertEqual(core.parse_queries("no numbered lines"), [])
-
-
 class Japanese(unittest.TestCase):
     def test_detect(self):
         for s in ("ドドド", "先輩", "々", "ｱｲｳ"):
@@ -48,10 +36,6 @@ class Reply(unittest.TestCase):
         self.assertIn("JSON object", msgs[0]["content"])
         lines = core.build_messages(["おい"], [0], core.History(), json_answer=False)
         self.assertIn("<|n|>translation", lines[0]["content"])
-
-    def test_assemble_keeps_untranslated_lines(self):
-        out = core.assemble(["おい", "OK", "待て"], {1: "Hey"})
-        self.assertEqual(out, "<|1|>Hey\n<|2|>OK\n<|3|>待て")
 
 
 class Messages(unittest.TestCase):
