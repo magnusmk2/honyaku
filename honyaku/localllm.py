@@ -23,7 +23,24 @@ UNIT = "honyaku-llm"
 # ---- is a game running? -------------------------------------------------------------------------------------------
 
 GAME_CLASS = re.compile(r"^(steam_app.*|gamescope)$")
-GAME_CMDLINE = re.compile(r"SteamLaunch|\bproton\b|wine(64)?(-preloader)?\b|\.exe\b|gamescope", re.I)
+
+
+def is_game(argv: list[str], extra: tuple[str, ...] = ()) -> bool:
+    """Judged by the program being run (argv[0]), not by words anywhere in a command line: a shell or editor that
+    merely mentions "proton" or ".exe" is not a game."""
+    if not argv:
+        return False
+    prog = argv[0].replace("\\", "/")
+    name = prog.rsplit("/", 1)[-1]
+    if name in extra or name == "gamescope" or name.lower().endswith(".exe"):
+        return True
+    if name == "reaper" and "SteamLaunch" in argv:        # Steam's game launcher
+        return True
+    if name.startswith("wine"):                            # wine, wine64, wineserver, wine64-preloader
+        return True
+    if name.startswith("python") and len(argv) > 1 and argv[1].endswith("/proton"):  # Proton's launcher script
+        return True
+    return False
 
 
 def game_windows(clients: list[dict]) -> list[str]:
@@ -51,12 +68,9 @@ def game_processes(proc: str = "/proc", extra: tuple[str, ...] = ()) -> list[str
             raw = Path(f"{proc}/{pid}/cmdline").read_bytes()
         except OSError:
             continue
-        cmd = raw.replace(b"\0", b" ").decode(errors="replace").strip()
-        if not cmd:
-            continue
-        name = os.path.basename(cmd.split(" ", 1)[0])
-        if GAME_CMDLINE.search(cmd) or name in extra:
-            hits.append(name)
+        argv = [a for a in raw.decode(errors="replace").split("\0") if a]
+        if is_game(argv, extra):
+            hits.append(argv[0].replace("\\", "/").rsplit("/", 1)[-1])
     return hits
 
 

@@ -19,6 +19,9 @@ except requests to the model server you choose.
   loaded, freed after 15 idle minutes). It also runs on the CPU, slowly.
 - An OpenAI-compatible model server: llama.cpp / llama-swap, Ollama (`/v1`), LM Studio, vLLM and so on. A model that
   accepts images works best. Tested with Gemma 4 26B-A4B.
+- Optional, with an NVIDIA GPU of about 24 GB or more: a local model on this machine (`install.sh --local`), used
+  whenever the GPU is free, with the server as the fallback. It loads on demand, unloads after 10 idle minutes, and
+  stays off the GPU while a game runs.
 
 ## Install
 
@@ -42,6 +45,20 @@ Then:
    with a `PATH` that does not include `~/.local/bin`.
 
 The first translation downloads the engine's models (about 700 MB).
+
+**Local model (optional):** `install.sh --local` downloads llama.cpp (official CUDA build) and Gemma 4 26B-A4B
+uncensored, Q5_K_M with its image encoder (about 21 GB), and enables `[local]` in the config. Chosen by benchmark
+on real pages against an official human translation: it matched or beat the same model at Q8 on a server, and was
+faster and more accurate than Sugoi 14B Ultra, Shisa V2.1 8B and VNTL 8B. On an RTX 5090 a 21-line page takes
+2.8 s to translate (about 12 s on a llama-swap server running the model on Vulkan).
+
+- It starts when you first translate (that page goes to the server while it loads, about 6 s) and stops after
+  `idle_minutes` unused.
+- A game stops it within seconds and keeps it off until the game ends; meanwhile everything goes to the server.
+  Games are windows on Hyprland's `gaming` workspace rules (`steam_app*`, `gamescope`, content type "game"), Steam's
+  launcher, Proton/Wine and gamescope processes, and any names in `[local] game_processes`.
+- It is not started when less than `needs_mb` of GPU memory is free, and a failure falls back to the server.
+- `honyaku status` shows its state: stopped, starting, ready, or blocked (and by what).
 
 ## Use
 
@@ -79,6 +96,10 @@ honyaku status                           # what each monitor is doing
 | `[translation] context_pages` | `3` | previous pages given as context |
 | `[engine] upscale_below` | `1400` | captures shorter than this (px) are upscaled 2x before OCR |
 | `[overlay] cache_mb` | `512` | translated screens kept for instant re-show |
+| `[local] enabled`, `model`, `mmproj` | off | the local model (set by `install.sh --local`) |
+| `[local] idle_minutes` | `10` | free the GPU after this long unused |
+| `[local] needs_mb` | `21000` | free GPU memory needed to start it |
+| `[local] game_processes` | `[]` | extra process names that count as a game |
 
 Engine settings that differ from manga-image-translator's defaults are in
 [`honyaku/engine-config.json`](honyaku/engine-config.json); for example `"ocr": {"ocr": "mocr"}` switches to
@@ -113,6 +134,7 @@ of which about 1.7 s is the model writing the English.
 | "The model gave no usable translation" | The model did not answer in the numbered format. Try another model or lower `temperature`. |
 | "No Japanese text found" | Nothing on that screen was read as Japanese. For very small text, zoom the page in or use `Super+Shift+Y` on it. |
 | Small text misread | Text is enlarged before reading when the capture is under `upscale_below` px tall. Zooming the page in helps most; adding names to the glossary helps the model correct them. |
+| The local model is never used | `honyaku status` says why: blocked by a game (and which), or stopped. If it never starts, `journalctl --user -u honyaku` logs "not started: N MB free"; lower `needs_mb` only if the model really fits. |
 | The first translation is slow | The engine downloads (first time only) and loads its models, and the model server may be loading the model. Later pages are faster; models are freed after 15 idle minutes. |
 
 Logs: `journalctl --user -u honyaku -f` (commands, every line and its translation, timings) and

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install or update honyaku for the current user. Safe to run again. Never uses sudo.
 #   install.sh --print-binds   only print the Hyprland keybind lines
+#   install.sh --local         also set up a local translation model on an NVIDIA GPU (about 21 GB download)
 #   HONYAKU_ENGINE_DIR   engine checkout (default ~/.local/src/manga-image-translator)
 #   HONYAKU_TORCH_INDEX  PyTorch wheel index (default CUDA 13.0; use .../whl/cpu without an NVIDIA GPU)
 set -eu
@@ -21,6 +22,7 @@ hl.bind("SUPER + SHIFT + Y", hl.dsp.exec_cmd("$HOME/.local/bin/honyaku toggle re
 EOF2
 }
 if [ "${1:-}" = --print-binds ]; then print_binds; exit 0; fi
+LOCAL=0; [ "${1:-}" = --local ] && LOCAL=1
 
 # 1. System packages (CachyOS / Arch repositories)
 missing=""
@@ -68,6 +70,43 @@ done
 ln -sf "$HERE/bin/honyaku" "$HOME/.local/bin/honyaku"
 [ -e "$CONF/config.toml" ] || { cp "$HERE/config.example.toml" "$CONF/config.toml"; say "wrote $CONF/config.toml: set [llm] url and model"; }
 [ -e "$CONF/glossary.txt" ] || cp "$HERE/glossary.example.txt" "$CONF/glossary.txt"
+
+# 5. Optional: a local translation model (llama.cpp CUDA build + Gemma 4 26B-A4B), used when the GPU is free
+if [ "$LOCAL" = 1 ]; then
+    LL=$HOME/.local/share/honyaku/llama.cpp
+    LLAMA_BUILD=b13077   # official ggml-org release, CUDA 13.5; tested 2026-12-08
+    MODELS=$HOME/.local/share/honyaku/models
+    HF=https://huggingface.co/llmfan46/gemma-4-26B-A4B-it-ultra-uncensored-heretic-GGUF/resolve/main
+    mkdir -p "$LL/$LLAMA_BUILD" "$MODELS"
+    if [ ! -x "$LL/$LLAMA_BUILD/llama-$LLAMA_BUILD/llama-server" ]; then
+        say "downloading llama.cpp $LLAMA_BUILD (CUDA 13.5)"
+        for f in "llama-$LLAMA_BUILD-bin-ubuntu-cuda-13.5-x64.tar.gz" "cudart-llama-$LLAMA_BUILD-bin-ubuntu-cuda-13.5-x64.tar.gz"; do
+            curl -fL --progress-bar -o "$LL/$LLAMA_BUILD/$f" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/$f"
+            tar -C "$LL/$LLAMA_BUILD" -xzf "$LL/$LLAMA_BUILD/$f" && rm "$LL/$LLAMA_BUILD/$f"
+        done
+    fi
+    cat > "$LL/run-server.sh" <<EOF2
+#!/bin/sh
+# Start llama.cpp's server ($LLAMA_BUILD, CUDA) with its bundled CUDA runtime.
+D=\$(cd "\$(dirname "\$0")" && pwd)/$LLAMA_BUILD
+export LD_LIBRARY_PATH="\$D/llama-$LLAMA_BUILD:\$D/cudart-llama-$LLAMA_BUILD-bin-ubuntu-cuda-13.5-x64"
+exec "\$D/llama-$LLAMA_BUILD/llama-server" "\$@"
+EOF2
+    chmod +x "$LL/run-server.sh"
+    for f in gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q5_K_M.gguf gemma-4-26B-A4B-it-mmproj-BF16.gguf; do
+        [ -s "$MODELS/$f" ] || { say "downloading $f"; curl -fL -C - --progress-bar -o "$MODELS/$f" "$HF/$f"; }
+    done
+    if ! grep -q '^\[local\]' "$CONF/config.toml"; then
+        cat >> "$CONF/config.toml" <<EOF2
+
+[local]
+enabled = true
+model = "$MODELS/gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q5_K_M.gguf"
+mmproj = "$MODELS/gemma-4-26B-A4B-it-mmproj-BF16.gguf"
+EOF2
+    fi
+    say "local model ready to use: it loads on demand and stays off the GPU while a game runs"
+fi
 
 if systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user daemon-reload

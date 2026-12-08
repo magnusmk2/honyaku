@@ -25,15 +25,24 @@ class Processes(unittest.TestCase):
         for pid, cmd in enumerate(cmdlines, start=100):
             os.makedirs(f"{d}/{pid}")
             with open(f"{d}/{pid}/cmdline", "wb") as f:
-                f.write(cmd.replace(" ", "\0").encode())
+                f.write(("\0".join(cmd) if isinstance(cmd, list) else cmd.replace(" ", "\0")).encode())
         return d
 
     def test_steam_launch_and_proton(self):
-        d = self.proc(["/usr/bin/steam -silent", "/home/u/.steam/ubuntu12_32/reaper SteamLaunch AppId=2221790 --",
+        d = self.proc(["/usr/bin/steam -silent", "/home/tester/.steam/ubuntu12_32/reaper SteamLaunch AppId=2221790 --",
                        "/usr/bin/discord"])
         self.assertEqual(localllm.game_processes(d), ["reaper"])
-        d = self.proc(["/home/u/proton/files/bin/wine64-preloader C:\\Game\\game.exe"])
+        d = self.proc(["/home/tester/proton/files/bin/wine64-preloader C:\\Game\\game.exe"])
         self.assertTrue(localllm.game_processes(d))
+        d = self.proc([["Z:\\games\\AION2\\aion2.exe", "-fullscreen"]])
+        self.assertEqual(localllm.game_processes(d), ["aion2.exe"])
+        d = self.proc(["/usr/bin/python3 /home/tester/.steam/common/Proton/proton waitforexitandrun game.exe"])
+        self.assertEqual(localllm.game_processes(d), ["python3"])
+
+    def test_mentioning_games_is_not_a_game(self):
+        d = self.proc([["/usr/bin/zsh", "-c", "exec -a 'reaper SteamLaunch AppId=1' sleep 9; grep proton x.exe"],
+                       ["/usr/bin/nvim", "notes/proton-setup.md"], ["/usr/bin/protonvpn-app"]])
+        self.assertEqual(localllm.game_processes(d), [])
 
     def test_ordinary_apps_and_extra_names(self):
         d = self.proc(["/usr/bin/steam -silent", "/opt/google/chrome/chrome --type=gpu-process", "/usr/bin/kitty"])

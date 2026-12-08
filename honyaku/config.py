@@ -33,15 +33,15 @@ DEFAULTS = {
     },
     "local": {  # a model on this machine's GPU, used when free; [llm] is the fallback
         "enabled": False,
-        "server": "~/.local/share/honyaku/llama.cpp/current/llama-server",
-        "library_path": ["~/.local/share/honyaku/llama.cpp/current-cudart"],
+        "server": "~/.local/share/honyaku/llama.cpp/run-server.sh",   # llama-server, or a wrapper that runs it
+        "library_path": [],
         "model": "",             # GGUF file
         "mmproj": "",            # image encoder GGUF for models that can see the page (empty: text only)
         "port": 5020,
         "slots": 3,              # parallel requests (busy pages are split into this many shares)
         "context": 8192,         # per slot
         "idle_minutes": 10,      # stop and free the GPU after this long unused
-        "needs_mb": 24000,       # free GPU memory needed to start it
+        "needs_mb": 21000,       # free GPU memory needed to start it (Gemma 4 26B Q5 + image encoder: ~19.8 GB)
         "game_processes": [],    # extra process names that count as a game (Steam, Proton, Wine are built in)
     },
     "proxy": {"port": 5010},
