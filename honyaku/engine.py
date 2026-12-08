@@ -5,7 +5,6 @@ import json
 import logging
 import subprocess
 import urllib.request
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,34 +72,23 @@ def clip_to_monitor(region: Region, m: dict) -> Region:
 
 
 def capture(region: Region) -> bytes:
-    return subprocess.run(["grim", "-g", region.grim(), "-t", "png", "-l", "1", "-"],
-                          capture_output=True, check=True).stdout
+    """Uncompressed PPM: fastest for grim to write and for the engine to read."""
+    return subprocess.run(["grim", "-g", region.grim(), "-t", "ppm", "-"], capture_output=True, check=True).stdout
 
 
-def translate_image(png: bytes, engine: dict) -> bytes:
-    """Send a screenshot to the engine; get the translated, re-lettered image back."""
+def translate_image(image: bytes, engine: dict) -> tuple[bytes, int, int, int]:
+    """Send a capture to honyaku's engine host. Returns raw RGB pixels, width, height and regions drawn."""
     base = json.loads(Path(engine["config"]).expanduser().read_text())
-    config = json.dumps(core.engine_config(base, core.png_size(png)[1], int(engine.get("upscale_below", 0))))
-    boundary = uuid.uuid4().hex
-    body = b"".join([
-        f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="page.png"\r\n'
-        "Content-Type: image/png\r\n\r\n".encode(), png, b"\r\n",
-        f'--{boundary}\r\nContent-Disposition: form-data; name="config"\r\n\r\n'.encode(),
-        config.encode(), b"\r\n", f"--{boundary}--\r\n".encode(),
-    ])
-    req = urllib.request.Request(engine["url"].rstrip("/") + "/translate/with-form/image", body,
-                                 {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    cfg = core.engine_config(base, core.image_size(image)[1], int(engine.get("upscale_below", 0)))
+    req = urllib.request.Request(engine["url"].rstrip("/") + "/translate", image,
+                                 {"Content-Type": "application/octet-stream", "X-Config": json.dumps(cfg)})
     try:
         with urllib.request.urlopen(req, timeout=float(engine["timeout"])) as r:
-            data = r.read()
+            return r.read(), int(r.headers["X-Width"]), int(r.headers["X-Height"]), int(r.headers["X-Regions"])
     except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"engine error {e.code}: {detail}") from None
+        raise RuntimeError(f"engine error {e.code}: {e.read().decode(errors='replace')[:300]}") from None
     except urllib.error.URLError as e:
         if isinstance(e.reason, ConnectionRefusedError):
-            raise RuntimeError("The engine is not running yet. It takes about 10 s to start after login; "
+            raise RuntimeError("The engine is not running yet. It takes a few seconds to start after login; "
                                "check: systemctl --user status honyaku-engine") from None
         raise
-    if not data.startswith(b"\x89PNG"):
-        raise RuntimeError("engine returned no image: " + data[:200].decode(errors="replace"))
-    return data

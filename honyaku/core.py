@@ -124,11 +124,14 @@ def assemble(lines: list[str], translated: dict[int, str]) -> str:
     return "\n".join(f"<|{i + 1}|>{translated.get(i + 1, line)}" for i, line in enumerate(lines))
 
 
-def png_size(png: bytes) -> tuple[int, int]:
-    """Width and height from a PNG's IHDR chunk."""
-    if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
-        raise ValueError("not a PNG")
-    return int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+def image_size(data: bytes) -> tuple[int, int]:
+    """Width and height of a PNG or binary PPM (what grim writes)."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data[:2] == b"P6":
+        fields = re.sub(rb"#[^\n]*\n", b"\n", data[:200]).split(maxsplit=3)
+        return int(fields[1]), int(fields[2])
+    raise ValueError("not a PNG or PPM image")
 
 
 def engine_config(base: dict, height: int, upscale_below: int) -> dict:

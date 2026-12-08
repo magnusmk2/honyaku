@@ -35,6 +35,18 @@ class Session:
             return ""
         return "\n".join(line for line in lines if line.strip() and not line.lstrip().startswith("#"))
 
+    def idle_seconds(self) -> float:
+        return time.time() - self.last_used
+
+    def warm(self) -> None:
+        """Ask for one token in the background so a model server that unloaded the model starts loading it."""
+        def ping():
+            try:
+                self._chat([{"role": "user", "content": "ok"}], max_tokens=1)
+            except Exception as e:  # only an optimisation
+                log.debug("warm-up failed: %s", e)
+        threading.Thread(target=ping, daemon=True, name="warm").start()
+
     def reset(self) -> None:
         with self.lock:
             self.history.clear()
@@ -69,13 +81,13 @@ class Session:
             log.info("%s  =>  %s", lines[i], got.get(i + 1, "(untranslated)"))
         return core.assemble(lines, got)
 
-    def _chat(self, messages: list[dict]) -> str:
+    def _chat(self, messages: list[dict], max_tokens: int = 4096) -> str:
         llm = self.cfg["llm"]
         if not llm.get("model"):
             raise RuntimeError("no model set: put [llm] url and model in ~/.config/honyaku/config.toml")
         body = {
             "model": llm["model"], "messages": messages, "temperature": float(llm["temperature"]),
-            "max_tokens": 4096, "stream": False,
+            "max_tokens": max_tokens, "stream": False,
             "chat_template_kwargs": {"enable_thinking": False},  # thinking models: answer directly
         }
         headers = {"Content-Type": "application/json"}

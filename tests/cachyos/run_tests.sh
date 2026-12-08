@@ -9,8 +9,9 @@ bad()  { fail=$((fail+1)); printf 'FAIL  %s\n' "$*"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1  [$2]"; fi; }
 st()   { $U honyaku status 2>/dev/null | cut -d';' -f1; }
 wait_state() { local t=$((${2:-30}*4)); for _ in $(seq $t); do [ "$(st)" = "$1" ] && return 0; sleep 0.25; done; return 1; }
-reqs() { $U sh -c 'wc -l < /tmp/llm-requests.jsonl 2>/dev/null || echo 0' | tr -d ' '; }
-lastreq() { $U sh -c 'tail -n1 /tmp/llm-requests.jsonl'; }
+# Translation requests only (warm-up pings ask for a single token).
+reqs() { $U sh -c 'jq -c "select(.max_tokens != 1)" /tmp/llm-requests.jsonl 2>/dev/null | wc -l'; }
+lastreq() { $U sh -c 'jq -c "select(.max_tokens != 1)" /tmp/llm-requests.jsonl | tail -n1'; }
 mode() { $U sh -c "echo $1 > /tmp/llm-mode"; }
 page() { $U sh -c "echo /samples/$1 > /tmp/page-path; pkill -USR1 -f viewer.py"; sleep 1; }
 shot() { $U grim ${2:+-g "$2"} /tmp/s.png && podman cp $C:/tmp/s.png "$OUT/$1.png"; }
@@ -32,11 +33,12 @@ best_offset() {
 
 echo "== T1 clean install and services"
 check "both services active" '[ "$($U systemctl --user is-active honyaku honyaku-engine | sort -u)" = active ]'
-check "units point at the install paths" '$U grep -q "/home/tester/.local/src/manga-image-translator/.venv/bin/python server/main.py" /home/tester/.config/systemd/user/honyaku-engine.service'
+check "units point at the install paths" '$U grep -q "/home/tester/.local/src/manga-image-translator/.venv/bin/python -m honyaku.engine_host" /home/tester/.config/systemd/user/honyaku-engine.service'
 check "control socket is private (0600)" '[ "$($U stat -c %a /run/user/1000/honyaku.sock)" = 600 ]'
 check "daemon answers" '[ "$(st)" = idle ]'
-check "engine API up" '$U curl -sf -o /dev/null -X POST http://127.0.0.1:5003/queue-size'
-check "engine and proxy listen on loopback only" '! $U ss -ltnH | awk "{print \$4}" | grep -E ":(5003|5004|5010)$" | grep -vq "^127.0.0.1"'
+check "engine host up" '[ "$($U curl -sf http://127.0.0.1:5003/health)" = ok ]'
+check "engine and proxy listen on loopback only" '! $U ss -ltnH | awk "{print \$4}" | grep -E ":(5003|5010)$" | grep -vq "^127.0.0.1"'
+check "one engine process (no upstream server/worker pair)" '[ "$($U pgrep -fc "honyaku.engine_host|server/main.py|manga_translator shared")" = 1 ]'
 check "GPU visible to the engine" '$U /home/tester/.local/src/manga-image-translator/.venv/bin/python -c "import torch,sys; sys.exit(not torch.cuda.is_available())"'
 
 echo "== T2 first translation (downloads engine models)"
@@ -45,6 +47,7 @@ $U honyaku toggle >/dev/null
 if wait_state showing 400; then ok "overlay shown after $(( $(date +%s)-t0 ))s (first run)"; else bad "no overlay: $(st); $(notes)"; fi
 shot overlay "$G"
 check "one model request" '[ $(( $(reqs)-r0 )) -eq 1 ]'
+check "cold start: model warm-up ping sent" '[ "$($U sh -c "jq -c \"select(.max_tokens == 1)\" /tmp/llm-requests.jsonl | wc -l")" -ge 1 ]'
 R=$(lastreq)
 check "request carries the page image" 'echo "$R" | jq -e ".messages[1].content[0].type == \"image_url\"" >/dev/null'
 check "request uses the configured model" '[ "$(echo "$R" | jq -r .model)" = stub ]'
@@ -59,13 +62,20 @@ podman cp "$OUT/orig.png" $C:/tmp/orig.png; podman exec $C chown tester /tmp/ori
 $U sh -c 'cd ~/.local/src/honyaku && python3 -c "
 import json; from honyaku import config, core
 c = config.load()[\"engine\"]; png = open(\"/tmp/orig.png\", \"rb\").read()
-print(json.dumps(core.engine_config(json.load(open(c[\"config\"])), core.png_size(png)[1], c[\"upscale_below\"])))" > /tmp/expected-cfg.json'
+print(json.dumps(core.engine_config(json.load(open(c[\"config\"])), core.image_size(png)[1], c[\"upscale_below\"])))" > /tmp/expected-cfg.json'
 check "window capture (height ${G##*x}) is upscaled" '$U jq -e ".upscale.upscale_ratio == 2" /tmp/expected-cfg.json >/dev/null'
-$U sh -c 'curl -s -o /tmp/direct.png -F image=@/tmp/orig.png -F "config=</tmp/expected-cfg.json" http://127.0.0.1:5003/translate/with-form/image'
-podman cp $C:/tmp/direct.png "$OUT/direct.png"
+$U sh -c 'curl -s -o /tmp/direct.rgb -D /tmp/direct.h -H "X-Config: $(cat /tmp/expected-cfg.json)" --data-binary @/tmp/orig.png http://127.0.0.1:5003/translate'
+dw=$($U sh -c "tr -d '\r' < /tmp/direct.h | awk '/^X-Width/{print \$2}'"); dh=$($U sh -c "tr -d '\r' < /tmp/direct.h | awk '/^X-Height/{print \$2}'")
+podman cp $C:/tmp/direct.rgb "$OUT/direct.rgb"; magick -size ${dw}x${dh} -depth 8 rgb:"$OUT/direct.rgb" "$OUT/direct.png"
 magick "$OUT/direct.png" -resize "$(magick identify -format %wx%h "$OUT/overlay.png")!" "$OUT/direct_scaled.png"
-r=$(rmse "$OUT/direct_scaled.png" "$OUT/overlay.png")
+# Compare away from the edge frame and the corner badge, which honyaku draws on top.
+read -r ow oh < <(magick identify -format '%w %h' "$OUT/overlay.png")
+for f in direct_scaled overlay; do magick "$OUT/$f.png" -crop $((ow-12))x$((oh-60))+6+54 +repage "$OUT/${f}_in.png"; done
+r=$(rmse "$OUT/direct_scaled_in.png" "$OUT/overlay_in.png")
 check "overlay shows the engine's output, scaled to the window (RMSE $r)" 'lt "$r" 0.02'
+magick "$OUT/overlay.png" -crop 90x40+$((ow-100))+6 +repage "$OUT/badge.png"; magick "$OUT/direct_scaled.png" -crop 90x40+$((ow-100))+6 +repage "$OUT/nobadge.png"
+check "translation badge drawn in the corner" '! lt "$(rmse "$OUT/badge.png" "$OUT/nobadge.png")" 0.05'
+edge=$(magick "$OUT/overlay.png" -crop 1x1+$((ow/2))+0 -format "%[fx:r-b]" info:); check "amber edge drawn (red-blue $edge)" 'lt 0.05 "$edge"'
 
 echo "== T3 cache"
 $U honyaku hide >/dev/null; r0=$(reqs); t0=$(date +%s%N); $U honyaku toggle >/dev/null
@@ -76,7 +86,7 @@ check "no model request for a cached page" '[ $(reqs) -eq $r0 ]'
 echo "== T4 dismissing"
 $U swaymsg -q 'seat seat0 cursor set 800 500' 2>/dev/null
 $U sh -c 'echo "click 800 500" > /run/user/1000/vp.fifo'; sleep 1; check "click hides" '[ "$(st)" = idle ]'
-$U honyaku toggle >/dev/null; wait_state showing 5; $U wtype -s 300 -k Right; sleep 0.7; check "key hides" '[ "$(st)" = idle ]'
+$U honyaku toggle >/dev/null; wait_state showing 5; $U wtype -s 300 -k Right; sleep 0.7; check "keys go to other apps, overlay stays" '[ "$(st)" = showing ]'; $U honyaku hide >/dev/null
 $U honyaku toggle >/dev/null; wait_state showing 5; $U sh -c 'echo "scroll 800 500 2" > /run/user/1000/vp.fifo'; sleep 1; check "scroll hides" '[ "$(st)" = idle ]'
 $U honyaku toggle >/dev/null; wait_state showing 5; $U honyaku toggle >/dev/null; sleep 0.3; check "toggle hides" '[ "$(st)" = idle ]'
 shot after "$G"; check "page exactly restored after hiding" 'lt "$(rmse "$OUT/orig.png" "$OUT/after.png")" 0.0005'
@@ -85,7 +95,7 @@ echo "== T5 context and glossary"
 $U sh -c 'echo "シチミ = Shichimi-chan" >> ~/.config/honyaku/glossary.txt'
 page ja_E06P03.jpg; r0=$(reqs); $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null
 R=$(lastreq); T=$(echo "$R" | jq -r '.messages[1].content[1].text')
-P1=$($U sh -c 'sed -n 1p /tmp/llm-requests.jsonl' | jq -r '.messages[1].content[1].text' | grep -m1 -oP '(?<=<\|1\|>).*')
+P1=$($U sh -c 'jq -c "select(.max_tokens != 1)" /tmp/llm-requests.jsonl | head -n1' | jq -r '.messages[1].content[1].text' | grep -m1 -oP '(?<=<\|1\|>).*')
 check "page 2 request includes page 1 lines and translations as context" 'echo "$T" | grep -q "Previous pages" && echo "$T" | grep -qF "$P1  =>  EN"'
 check "glossary entry in the system prompt" 'echo "$R" | jq -r ".messages[0].content" | grep -q "Shichimi-chan"'
 page ja_E06P04.jpg; $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null
@@ -141,7 +151,26 @@ $U swaymsg -q 'output HEADLESS-2 scale 1.5'; sleep 1; G3=$(win)
 shot sc_orig "$G3"; $U honyaku reset >/dev/null; $U honyaku toggle >/dev/null; wait_state showing 120; shot sc_overlay "$G3"; $U honyaku hide >/dev/null
 read -r dx dy r < <(best_offset "$OUT/sc_orig.png" "$OUT/sc_overlay.png")
 check "overlay aligned on a 1.5x monitor (best $dx,$dy)" '[ "$dx $dy" = "0 0" ] && ! lt "$(rmse "$OUT/sc_orig.png" "$OUT/sc_overlay.png")" 0.002'
-$U swaymsg -q 'output HEADLESS-2 scale 1'; $U swaymsg -q '[app_id="test.viewer"] move to output HEADLESS-1'; $U swaymsg -q 'focus output HEADLESS-1'; $U swaymsg -q 'output HEADLESS-2 unplug'; sleep 1
+echo "   -- screens are independent"
+$U honyaku reset >/dev/null; $U swaymsg -q 'focus output HEADLESS-2'; $U honyaku toggle >/dev/null; wait_state showing 120
+$U swaymsg -q 'focus output HEADLESS-1'
+podman exec -d -u tester -e XDG_RUNTIME_DIR=/run/user/1000 -e WAYLAND_DISPLAY=wayland-1 -e GDK_DEBUG=no-portals -e GTK_A11Y=none $C python3 -I /opt/test/viewer.py >/dev/null
+for _ in $(seq 40); do [ "$($U swaymsg -t get_tree -r | jq '[.. | objects | select(.app_id? == "test.viewer")] | length')" = 2 ] && break; sleep 0.25; done
+$U honyaku toggle >/dev/null; sleep 0.3
+check "translating monitor 1 leaves monitor 2's overlay" '$U honyaku status | grep -q "HEADLESS-2=showing"'
+for _ in $(seq 240); do $U honyaku status | grep -q "HEADLESS-1=showing" && break; sleep 0.5; done
+check "both monitors show translations at once" '$U honyaku status | grep -q "HEADLESS-1=showing, HEADLESS-2=showing"'
+$U wtype -s 300 -k a; sleep 0.5
+check "typing disturbs neither" '$U honyaku status | grep -q "HEADLESS-1=showing, HEADLESS-2=showing"'
+$U sh -c 'echo "click 800 500" > /run/user/1000/vp.fifo'; sleep 1
+check "clicking monitor 1's overlay hides only that one" '$U honyaku status | grep -q "showing.*HEADLESS-2=showing" && ! $U honyaku status | grep -q HEADLESS-1'
+$U honyaku hide >/dev/null; podman exec $C sh -c 'pkill -n -f viewer.py'
+$U swaymsg -q '[app_id="test.viewer"] move to output HEADLESS-2'; $U swaymsg -q 'focus output HEADLESS-2'
+$U swaymsg -q 'output HEADLESS-2 scale 1 transform 90'; sleep 1; G4=$(win)
+shot rot_orig "$G4"; $U honyaku reset >/dev/null; $U honyaku toggle >/dev/null; wait_state showing 120; shot rot_overlay "$G4"; $U honyaku hide >/dev/null
+read -r dx dy r < <(best_offset "$OUT/rot_orig.png" "$OUT/rot_overlay.png")
+check "rotated (portrait) monitor: whole screen covered and aligned ($G4, best $dx,$dy)" '[ "$dx $dy" = "0 0" ] && [ "${G4##* }" = "800x1280" ]'
+$U swaymsg -q 'output HEADLESS-2 transform normal'; $U swaymsg -q '[app_id="test.viewer"] move to output HEADLESS-1'; $U swaymsg -q 'focus output HEADLESS-1'; $U swaymsg -q 'output HEADLESS-2 unplug'; sleep 1
 
 echo "== T11 region selection with slurp"
 $U honyaku reset >/dev/null; $U honyaku toggle region >/dev/null; sleep 1
@@ -153,7 +182,7 @@ $U honyaku toggle region >/dev/null; sleep 1; $U wtype -s 300 -k Escape; sleep 1
 check "Escape cancels selection" '[ "$(st)" = idle ] && ! $U pgrep -x slurp >/dev/null'
 
 echo "== T12 GPU memory released after idle (--models-ttl, shortened to 20 s)"
-$U sh -c 'mkdir -p ~/.config/systemd/user/honyaku-engine.service.d && printf "[Service]\nExecStart=\nExecStart=%%h/.local/src/manga-image-translator/.venv/bin/python server/main.py --host 127.0.0.1 --port 5003 --use-gpu --nonce None --models-ttl 20\n" > ~/.config/systemd/user/honyaku-engine.service.d/ttl.conf'
+$U sh -c 'mkdir -p ~/.config/systemd/user/honyaku-engine.service.d && printf "[Service]\nEnvironment=HONYAKU_MODELS_TTL=20\n" > ~/.config/systemd/user/honyaku-engine.service.d/ttl.conf'
 $U systemctl --user daemon-reload; $U systemctl --user restart honyaku-engine; sleep 12; $U honyaku reset >/dev/null
 gpu() { $U nvidia-smi --query-compute-apps=used_memory --format=csv,noheader,nounits | awk '{s+=$1} END{print s+0}'; }
 base=$(gpu); $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null; loaded=$(gpu); sleep 45; idle=$(gpu)

@@ -4,15 +4,14 @@ Documentation=file://@HONYAKU_DIR@/README.md
 
 [Service]
 WorkingDirectory=@ENGINE_DIR@
+Environment=PYTHONPATH=@HONYAKU_DIR@:@ENGINE_DIR@ PYTHONUNBUFFERED=1
 # Translation requests go to honyaku's proxy, which adds page context and calls the real model.
-Environment=PYTHONUNBUFFERED=1
 Environment=CUSTOM_OPENAI_API_BASE=http://127.0.0.1:5010/v1 CUSTOM_OPENAI_MODEL=honyaku CUSTOM_OPENAI_API_KEY=local
-# --nonce None: upstream's server never sends the nonce its worker checks (server/main.py, 2026-11-18).
-# Both listen on 127.0.0.1 only. --models-ttl frees GPU memory after 15 idle minutes.
-ExecStart=@ENGINE_DIR@/.venv/bin/python server/main.py --host 127.0.0.1 --port 5003 --use-gpu --nonce None --models-ttl 900
+# Idle models leave GPU memory after this many seconds.
+Environment=HONYAKU_MODELS_TTL=900
+ExecStart=@ENGINE_DIR@/.venv/bin/python -m honyaku.engine_host
 Restart=on-failure
 RestartSec=5
-KillMode=control-group
 
 [Install]
 WantedBy=default.target

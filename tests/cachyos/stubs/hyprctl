@@ -12,23 +12,17 @@ def sway(t):
 
 what = sys.argv[1] if len(sys.argv) > 1 else ""
 if what == "monitors":
-    print(
-        json.dumps(
-            [
-                {
-                    "name": o["name"],
-                    "x": o["rect"]["x"],
-                    "y": o["rect"]["y"],
-                    "width": round(o["rect"]["width"] * o["scale"]),
-                    "height": round(o["rect"]["height"] * o["scale"]),
-                    "scale": o["scale"],
-                    "focused": o["focused"],
-                }
-                for o in sway("get_outputs")
-                if o["active"]
-            ]
-        )
-    )
+    out = []
+    for o in sway("get_outputs"):
+        if not o["active"]:
+            continue
+        w, h = round(o["rect"]["width"] * o["scale"]), round(o["rect"]["height"] * o["scale"])
+        turned = o.get("transform", "normal") in ("90", "270", "flipped-90", "flipped-270")
+        # Like Hyprland: physical size before rotation, plus the transform number.
+        out.append({"name": o["name"], "x": o["rect"]["x"], "y": o["rect"]["y"], "width": h if turned else w,
+                    "height": w if turned else h, "scale": o["scale"], "transform": 1 if turned else 0,
+                    "focused": o["focused"]})
+    print(json.dumps(out))
 elif what == "activewindow":
 
     def find(n):

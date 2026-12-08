@@ -14,6 +14,7 @@ DEFAULTS = {
         "model": "",
         "api_key": "",
         "vision": True,          # send the page image so the model sees speakers and tone
+        "vision_size": 768,      # longest side of that image; larger costs prompt time (1280 px: +0.7 s)
         "temperature": 0.3,
         "timeout": 180,
     },
@@ -30,7 +31,7 @@ DEFAULTS = {
         "upscale_below": 1400,   # captures shorter than this (physical px) are upscaled 2x for better OCR; 0 = never
     },
     "proxy": {"port": 5010},
-    "overlay": {"cache_pages": 40},
+    "overlay": {"cache_mb": 512},   # translated screens kept for instant re-show (raw pixels)
 }
 
 

@@ -69,10 +69,12 @@ class HistoryTest(unittest.TestCase):
 class EngineConfig(unittest.TestCase):
     PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (1600).to_bytes(4, "big") + (1000).to_bytes(4, "big")
 
-    def test_png_size(self):
-        self.assertEqual(core.png_size(self.PNG), (1600, 1000))
+    def test_image_size(self):
+        self.assertEqual(core.image_size(self.PNG), (1600, 1000))
+        self.assertEqual(core.image_size(b"P6\n3840 2160\n255\n" + bytes(9)), (3840, 2160))
+        self.assertEqual(core.image_size(b"P6\n# grim\n1440 2560\n255\n"), (1440, 2560))
         with self.assertRaises(ValueError):
-            core.png_size(b"GIF89a" + bytes(30))
+            core.image_size(b"GIF89a" + bytes(30))
 
     def test_upscale_small_only(self):
         base = {"upscale": {"upscaler": "esrgan", "upscale_ratio": None}, "ocr": {"ocr": "48px"}}

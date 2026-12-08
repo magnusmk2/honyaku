@@ -1,16 +1,20 @@
-"""The daemon: a keybind command captures the screen, the engine translates it, and the
-result is shown on a layer-shell surface exactly over the original."""
+"""The daemon: a keybind command captures a screen, the engine translates it, and the result is shown on a
+layer-shell surface exactly over the original. Each monitor has its own slot, so screens don't affect each other."""
 from __future__ import annotations
 
 import base64
 import hashlib
+import itertools
 import logging
 import os
+import queue
 import signal
 import socketserver
 import subprocess
 import threading
+import time
 from collections import OrderedDict
+from dataclasses import dataclass, field
 
 import gi
 
@@ -25,18 +29,28 @@ from . import config, engine, proxy  # noqa: E402
 log = logging.getLogger("honyaku")
 SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "honyaku.sock")
 CSS = b"""
-window.honyaku-pill { background: transparent; }
-.honyaku-pill-label { background: rgba(18,18,22,0.88); color: #fff; border-radius: 999px;
-  padding: 6px 14px; font-weight: 600; }
+window.honyaku-clear { background: transparent; }
+.honyaku-pill { background: rgba(18,18,22,0.88); color: #fff; border-radius: 999px; padding: 6px 14px;
+  font-weight: 600; }
+.honyaku-frame { box-shadow: inset 0 0 0 2px rgba(255,176,72,0.45); }
+.honyaku-badge { background: rgba(18,18,22,0.55); color: rgba(255,214,160,0.95); border-radius: 999px;
+  padding: 2px 9px; font-size: 11px; font-weight: 700; margin: 10px; }
 """
 
 
-def vision_data_url(region: engine.Region, longest: int = 1280) -> str:
-    """A second, smaller JPEG capture of the same region for the model to look at."""
-    scale = min(1.0, longest / max(region.w, region.h))
-    jpg = subprocess.run(["grim", "-g", region.grim(), "-s", f"{scale:.3f}", "-t", "jpeg", "-q", "85", "-"],
-                         capture_output=True, check=True).stdout
-    return "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
+@dataclass
+class Slot:
+    """What one monitor is doing."""
+    job: int = 0                       # the job whose result this monitor will show
+    pending: bool = False
+    windows: list = field(default_factory=list)
+
+
+@dataclass
+class Result:
+    rgb: bytes | None                  # None when nothing was translated
+    width: int
+    height: int
 
 
 def notify(summary: str, body: str = "") -> None:
@@ -54,15 +68,17 @@ class Daemon:
         self.session = proxy.Session(self.cfg)
         self.app = Gtk.Application(application_id="dev.local.honyaku", flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.app.connect("activate", self._activate)
-        self.windows: list[Gtk.Window] = []
-        self.job = 0           # bumped to cancel a translation in flight
-        self.pending = False
-        self.cache: OrderedDict[str, bytes] = OrderedDict()
+        self.slots: dict[str, Slot] = {}
+        self.ids = itertools.count(1)
+        self.jobs: queue.Queue = queue.Queue()   # one worker: the engine runs one page at a time anyway
+        self.cache: OrderedDict[str, Result] = OrderedDict()
+        self.cache_bytes = 0
         self.cache_lock = threading.Lock()
 
     # ---- startup -------------------------------------------------------------
     def run(self) -> int:
         proxy.serve(self.session, int(self.cfg["proxy"]["port"]))
+        threading.Thread(target=self._worker, daemon=True, name="worker").start()
         return self.app.run([])
 
     def _activate(self, app: Gtk.Application) -> None:
@@ -99,16 +115,29 @@ class Daemon:
         threading.Thread(target=server.serve_forever, daemon=True, name="control").start()
 
     # ---- commands (GTK thread) ---------------------------------------------------
+    def slot(self, name: str) -> Slot:
+        return self.slots.setdefault(name, Slot())
+
     def command(self, words: list[str]) -> str:
         log.info("command: %s", " ".join(words))
-        cmd, arg = words[0], (words[1] if len(words) > 1 else "window")
+        cmd, mode = words[0], (words[1] if len(words) > 1 else "monitor")
         if cmd == "toggle":
-            if self.windows or self.pending:
-                self.hide()
+            if mode == "region":  # the monitor is only known once the region is drawn
+                self.jobs.put((next(self.ids), "region", None, None))
+                return "selecting"
+            if mode not in ("window", "monitor"):
+                return "unknown mode: " + mode
+            region = engine.active_window() if mode == "window" else engine.focused_monitor()
+            if region is None:
+                return "no active window"
+            mon = engine.monitor_for(region)
+            s = self.slot(mon["name"])
+            if s.windows or s.pending:
+                self.hide(mon["name"])
                 return "hidden"
-            if arg not in ("window", "monitor", "region"):
-                return "unknown mode: " + arg
-            self.start(arg)
+            job = next(self.ids)
+            s.job, s.pending = job, True
+            self.jobs.put((job, mode, engine.clip_to_monitor(region, mon), mon))
             return "translating"
         if cmd == "hide":
             self.hide()
@@ -117,81 +146,110 @@ class Daemon:
             self.session.reset()
             with self.cache_lock:
                 self.cache.clear()
+                self.cache_bytes = 0
             return "context and cache cleared"
         if cmd == "status":
-            state = "translating" if self.pending else "showing" if self.windows else "idle"
-            return f"{state}; context pages: {len(self.session.history.pages)}; cached: {len(self.cache)}"
-        return "commands: toggle [window|monitor|region] | hide | reset | status"
+            states = {n: ("translating" if s.pending else "showing") for n, s in self.slots.items()
+                      if s.pending or s.windows}
+            overall = ("translating" if "translating" in states.values() else "showing" if states else "idle")
+            mons = ", ".join(f"{n}={st}" for n, st in sorted(states.items()))
+            return (f"{overall}; context pages: {len(self.session.history.pages)}; cached: {len(self.cache)}"
+                    + (f"; {mons}" if mons else ""))
+        return "commands: toggle [monitor|window|region] | hide | reset | status"
 
-    def hide(self) -> None:
-        self.job += 1
-        self.pending = False
-        for w in self.windows:
-            w.destroy()
-        self.windows.clear()
-
-    def start(self, mode: str) -> None:
-        self.job += 1
-        self.pending = True
-        job = self.job
-        threading.Thread(target=self._work, args=(job, mode), daemon=True).start()
+    def hide(self, name: str | None = None) -> None:
+        for n in ([name] if name else list(self.slots)):
+            s = self.slot(n)
+            s.job, s.pending = 0, False   # a job in flight for this monitor will be dropped
+            for w in s.windows:
+                w.destroy()
+            s.windows.clear()
 
     # ---- worker thread -----------------------------------------------------------
-    def _work(self, job: int, mode: str) -> None:
-        try:
-            region = {"window": engine.active_window, "monitor": engine.focused_monitor,
-                      "region": engine.select_region}[mode]()
+    def _worker(self) -> None:
+        while True:
+            job, mode, region, mon = self.jobs.get()
+            try:
+                self._work(job, mode, region, mon)
+            except Exception as e:
+                log.exception("translation failed")
+                GLib.idle_add(self._finish, job, mon["name"] if mon else None, None, None, str(e))
+
+    def _work(self, job: int, mode: str, region, mon) -> None:
+        t0 = time.monotonic()
+        if mode == "region":
+            region = engine.select_region()
             if region is None:
-                log.info("%s: nothing to capture (selection cancelled or no active window)", mode)
-                GLib.idle_add(self._cancel, job)
+                log.info("region: selection cancelled")
                 return
             mon = engine.monitor_for(region)
             region = engine.clip_to_monitor(region, mon)
-            png = engine.capture(region)
-            GLib.idle_add(self._show_pill, job, region, mon)
-            key = hashlib.sha1(png).hexdigest()
-            with self.cache_lock:
-                cached = self.cache.get(key)
-            if cached is None:
-                self.session.image_url = vision_data_url(region) if self.cfg["llm"].get("vision") else None
-                with self.session.lock:
-                    self.session.sent = self.session.translated = 0
-                result = engine.translate_image(png, self.cfg["engine"])
-                if self.session.sent and not self.session.translated:
-                    raise RuntimeError("The model gave no usable translation (see journalctl --user -u honyaku).")
-                cached = (result, self.session.translated)
-                with self.cache_lock:
-                    self.cache[key] = cached
-                    while len(self.cache) > int(self.cfg["overlay"]["cache_pages"]):
-                        self.cache.popitem(last=False)
-            result, translated = cached
-            if not translated:  # nothing to show: leave the screen exactly as it is
-                GLib.idle_add(self._nothing, job)
-                return
-            GLib.idle_add(self._show_result, job, region, mon, result)
-        except Exception as e:
-            log.exception("translation failed")
-            GLib.idle_add(self._fail, job, str(e))
+            GLib.idle_add(self._claim, job, mon["name"])
+        elif not self._current(job, mon["name"]):
+            return  # cancelled while queued
+        image = engine.capture(region)
+        GLib.idle_add(self._show_pill, job, region, mon)
+        key = hashlib.sha1(image).hexdigest()
+        with self.cache_lock:
+            result = self.cache.get(key)
+        t1 = time.monotonic()
+        if result is None:
+            if self.session.idle_seconds() > 60:
+                self.session.warm()  # start loading the model while the engine reads the screen
+            self.session.image_url = self._vision_image(region)
+            with self.session.lock:
+                self.session.sent = self.session.translated = 0
+            rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"])
+            if self.session.sent and not self.session.translated:
+                raise RuntimeError("The model gave no usable translation (see journalctl --user -u honyaku).")
+            result = Result(rgb if regions and self.session.translated else None, w, h)
+            self._remember(key, result)
+        log.info("timing: capture %.2f s, translate %.2f s", t1 - t0, time.monotonic() - t1)
+        GLib.idle_add(self._finish, job, mon["name"], region, result, None)
+
+    def _vision_image(self, region) -> str | None:
+        llm = self.cfg["llm"]
+        if not llm.get("vision"):
+            return None
+        scale = min(1.0, int(llm["vision_size"]) / max(region.w, region.h))
+        jpg = subprocess.run(["grim", "-g", region.grim(), "-s", f"{scale:.3f}", "-t", "jpeg", "-q", "85", "-"],
+                             capture_output=True, check=True).stdout
+        return "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
+
+    def _remember(self, key: str, result: Result) -> None:
+        budget = int(self.cfg["overlay"]["cache_mb"]) * 1024 * 1024
+        with self.cache_lock:
+            self.cache[key] = result
+            self.cache_bytes += len(result.rgb or b"")
+            while self.cache_bytes > budget and len(self.cache) > 1:
+                _, old = self.cache.popitem(last=False)
+                self.cache_bytes -= len(old.rgb or b"")
 
     # ---- results (GTK thread) ----------------------------------------------------
-    def _cancel(self, job: int) -> bool:
-        if job == self.job:
-            self.hide()
+    def _current(self, job: int, name: str) -> bool:
+        return self.slots.get(name, Slot()).job == job
+
+    def _claim(self, job: int, name: str) -> bool:
+        self.hide(name)  # a region replaces whatever that monitor was showing
+        s = self.slot(name)
+        s.job, s.pending = job, True
         return False
 
-    def _nothing(self, job: int) -> bool:
-        if job == self.job:
-            self.hide()
+    def _finish(self, job: int, name: str | None, region, result: Result | None, error: str | None) -> bool:
+        if name is None or not self._current(job, name):
+            if error and name is None:
+                notify("Translation failed", error[:300])
+            return False
+        self.hide(name)
+        if error:
+            notify("Translation failed", error[:300])
+        elif result.rgb is None:
             notify("No Japanese text found", "Nothing here needed translating.")
+        else:
+            self._show_result(job, name, region, result)
         return False
 
-    def _fail(self, job: int, msg: str) -> bool:
-        if job == self.job:
-            self.hide()
-            notify("Translation failed", msg[:300])
-        return False
-
-    def _layer(self, mon: dict, x: int, y: int, keyboard: bool, css: str = "") -> Gtk.Window:
+    def _layer(self, name: str, mon_x: int, mon_y: int, x: int, y: int, css: str = "") -> Gtk.Window:
         win = Gtk.Window(application=self.app)
         if css:
             win.add_css_class(css)
@@ -200,51 +258,58 @@ class Daemon:
         Layer.set_layer(win, Layer.Layer.OVERLAY)
         monitors = Gdk.Display.get_default().get_monitors()
         for i in range(monitors.get_n_items()):
-            if monitors.get_item(i).get_connector() == mon["name"]:
+            if monitors.get_item(i).get_connector() == name:
                 Layer.set_monitor(win, monitors.get_item(i))
         Layer.set_anchor(win, Layer.Edge.TOP, True)
         Layer.set_anchor(win, Layer.Edge.LEFT, True)
-        Layer.set_margin(win, Layer.Edge.LEFT, x - mon["x"])
-        Layer.set_margin(win, Layer.Edge.TOP, y - mon["y"])
+        Layer.set_margin(win, Layer.Edge.LEFT, x - mon_x)
+        Layer.set_margin(win, Layer.Edge.TOP, y - mon_y)
         Layer.set_exclusive_zone(win, -1)
-        Layer.set_keyboard_mode(win, Layer.KeyboardMode.EXCLUSIVE if keyboard else Layer.KeyboardMode.NONE)
+        Layer.set_keyboard_mode(win, Layer.KeyboardMode.NONE)  # never take the keyboard from other screens
         return win
 
-    def _show_pill(self, job: int, region: engine.Region, mon: dict) -> bool:
-        if job != self.job or not self.pending:
+    def _show_pill(self, job: int, region, mon: dict) -> bool:
+        s = self.slots.get(mon["name"])
+        if not s or s.job != job or not s.pending:
             return False
-        win = self._layer(mon, region.x + 16, region.y + 16, keyboard=False, css="honyaku-pill")
+        win = self._layer(mon["name"], mon["x"], mon["y"], region.x + 16, region.y + 16, css="honyaku-clear")
         label = Gtk.Label(label="翻訳中…  Translating")
-        label.add_css_class("honyaku-pill-label")
+        label.add_css_class("honyaku-pill")
         win.set_child(label)
         win.present()
-        self.windows.append(win)
+        s.windows.append(win)
         return False
 
-    def _show_result(self, job: int, region: engine.Region, mon: dict, png: bytes) -> bool:
-        if job != self.job:
-            return False
-        self.hide()
-        self.job = job  # keep this result current
-        win = self._layer(mon, region.x, region.y, keyboard=True)
-        pic = Gtk.Picture.new_for_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(png)))
+    def _show_result(self, job: int, name: str, region, result: Result) -> None:
+        s = self.slot(name)
+        s.job = job
+        mon = next(m for m in engine.monitors() if m["name"] == name)
+        win = self._layer(name, mon["x"], mon["y"], region.x, region.y)
+        texture = Gdk.MemoryTexture.new(result.width, result.height, Gdk.MemoryFormat.R8G8B8,
+                                        GLib.Bytes.new(result.rgb), result.width * 3)
+        pic = Gtk.Picture.new_for_paintable(texture)
         pic.set_content_fit(Gtk.ContentFit.FILL)
         pic.set_can_shrink(True)
         pic.set_size_request(region.w, region.h)
+        # Subtle signs that this is a translation: a faint amber edge and a small corner badge.
+        frame = Gtk.Box(hexpand=True, vexpand=True, can_target=False)
+        frame.add_css_class("honyaku-frame")
+        badge = Gtk.Label(label="訳 EN", halign=Gtk.Align.END, valign=Gtk.Align.START, can_target=False)
+        badge.add_css_class("honyaku-badge")
+        layers = Gtk.Overlay(child=pic)
+        layers.add_overlay(frame)
+        layers.add_overlay(badge)
         win.set_default_size(region.w, region.h)
-        win.set_child(pic)
-        # Any click, scroll or key dismisses it, so the page underneath is back for reading on.
+        win.set_child(layers)
+        # A click or scroll on the translation hides it (the page underneath is back to read on).
         click = Gtk.GestureClick(button=0)
-        click.connect("released", lambda *a: self.hide())
+        click.connect("released", lambda *a: self.hide(name))
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
-        scroll.connect("scroll", lambda *a: self.hide() or True)
-        key = Gtk.EventControllerKey()
-        key.connect("key-pressed", lambda *a: self.hide() or True)
-        for c in (click, scroll, key):
-            win.add_controller(c)
+        scroll.connect("scroll", lambda *a: self.hide(name) or True)
+        win.add_controller(click)
+        win.add_controller(scroll)
         win.present()
-        self.windows.append(win)
-        return False
+        s.windows.append(win)
 
 
 def main() -> int:
