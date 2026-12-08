@@ -13,10 +13,11 @@ UNITS=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 CONF=${XDG_CONFIG_HOME:-$HOME/.config}/honyaku
 say() { printf '==> %s\n' "$*"; }
 
+# Full path: Hyprland starts commands with a PATH that may not include ~/.local/bin.
 print_binds() {
-cat <<'EOF2'
-hl.bind("SUPER + Y",         hl.dsp.exec_cmd("honyaku toggle window"), { description = "Translate the active window" })
-hl.bind("SUPER + SHIFT + Y", hl.dsp.exec_cmd("honyaku toggle region"), { description = "Translate a selected region" })
+cat <<EOF2
+hl.bind("SUPER + Y",         hl.dsp.exec_cmd("$HOME/.local/bin/honyaku toggle monitor"), { description = "Translate Japanese on the focused screen" })
+hl.bind("SUPER + SHIFT + Y", hl.dsp.exec_cmd("$HOME/.local/bin/honyaku toggle region"), { description = "Translate a selected region" })
 EOF2
 }
 if [ "${1:-}" = --print-binds ]; then print_binds; exit 0; fi
@@ -79,5 +80,5 @@ fi
 
 say "done. Hyprland binds (Lua config), e.g. in binds.lua:"
 print_binds
-echo "   (hyprlang config: bind = SUPER, Y, exec, honyaku toggle window)"
+echo "   (hyprlang config: bind = SUPER, Y, exec, $HOME/.local/bin/honyaku toggle monitor)"
 echo "The first translation downloads the engine's models (about 700 MB)."

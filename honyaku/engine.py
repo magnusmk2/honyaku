@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import urllib.request
 import uuid
@@ -9,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import core
+
+log = logging.getLogger("honyaku.engine")
 
 
 @dataclass
@@ -45,7 +48,8 @@ def focused_monitor() -> Region:
 def select_region() -> Region | None:
     r = subprocess.run(["slurp", "-f", "%x %y %w %h"], capture_output=True, text=True)
     if r.returncode != 0:
-        return None  # cancelled
+        log.info("slurp exited %d: %s", r.returncode, r.stderr.strip() or "(cancelled)")
+        return None
     x, y, w, h = map(int, r.stdout.split())
     return Region(x, y, w, h) if w > 8 and h > 8 else None
 

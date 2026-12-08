@@ -100,6 +100,7 @@ class Daemon:
 
     # ---- commands (GTK thread) ---------------------------------------------------
     def command(self, words: list[str]) -> str:
+        log.info("command: %s", " ".join(words))
         cmd, arg = words[0], (words[1] if len(words) > 1 else "window")
         if cmd == "toggle":
             if self.windows or self.pending:
@@ -141,6 +142,7 @@ class Daemon:
             region = {"window": engine.active_window, "monitor": engine.focused_monitor,
                       "region": engine.select_region}[mode]()
             if region is None:
+                log.info("%s: nothing to capture (selection cancelled or no active window)", mode)
                 GLib.idle_add(self._cancel, job)
                 return
             mon = engine.monitor_for(region)

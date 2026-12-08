@@ -5,7 +5,7 @@ speech bubbles like a scanlation. Built for manga on Hyprland, with local models
 
 ## How it works
 
-1. `Super+Y` captures the active window (`Super+Shift+Y`: drag a region).
+1. `Super+Y` captures the whole focused screen (`Super+Shift+Y`: drag a region).
 2. **Engine**: [manga-image-translator](https://github.com/zyddnys/manga-image-translator) on the local GPU
    finds the text, reads it (vertical Japanese too), erases it from the art (LaMa inpainting) and letters
    the English into the bubbles.
