@@ -28,6 +28,27 @@ class Reply(unittest.TestCase):
         text = "<think>hmm</think><|1|> Hey!\n<2>Wait...\n< |3| >Huh?\n<|1|>dup"
         self.assertEqual(core.parse_reply(text), {1: "Hey!", 2: "Wait...", 3: "Huh?"})
 
+    def test_parse_json_answer(self):
+        text = 'Sure: {"1": " Hey! ", "3": "Huh?", "x": "no", "4": ""}'
+        self.assertEqual(core.parse_reply(text), {1: "Hey!", 3: "Huh?"})
+
+    def test_parse_lost_closing_bracket_and_hearts(self):
+        text = "<|1|>I <3 you\n<|2|Next line\n<2|0|>odd"
+        self.assertEqual(core.parse_reply(text)[1], "I <3 you")
+        self.assertEqual(core.parse_reply(text)[2], "Next line\n<2|0|>odd")
+
+    def test_answer_schema(self):
+        sch = core.answer_schema([0, 2])
+        self.assertEqual(sch["required"], ["1", "3"])
+        self.assertFalse(sch["additionalProperties"])
+
+    def test_room_hint_by_source_text(self):
+        msgs = core.build_messages(["おい", "待て"], [0, 1], core.History(), room={"待て": 12})
+        self.assertIn("Room for each line, in characters (roughly): 2: 12", msgs[1]["content"])
+        self.assertIn("JSON object", msgs[0]["content"])
+        lines = core.build_messages(["おい"], [0], core.History(), json_answer=False)
+        self.assertIn("<|n|>translation", lines[0]["content"])
+
     def test_assemble_keeps_untranslated_lines(self):
         out = core.assemble(["おい", "OK", "待て"], {1: "Hey"})
         self.assertEqual(out, "<|1|>Hey\n<|2|>OK\n<|3|>待て")

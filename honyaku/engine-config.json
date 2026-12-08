@@ -1,4 +1,3 @@
 {
-  "translator": {"translator": "custom_openai"},
-  "render": {"renderer": "manga2eng"}
+  "translator": {"translator": "custom_openai"}
 }

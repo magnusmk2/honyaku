@@ -7,13 +7,16 @@ We throw its prompt away and build our own, with page context and a glossary.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 
 JP_RE = re.compile(r"[぀-ヿ㐀-䶿一-鿿ｦ-ﾟ々〆]")
 _QUERY_RE = re.compile(r"<\|(\d+)\|>(.*?)(?=<\|\d+\|>|\Z)", re.S)
 # Models sometimes drop the pipes ("<1>") or add spaces; accept those too.
-_REPLY_RE = re.compile(r"<\s*\|?\s*(\d+)\s*\|?\s*>(.*?)(?=<\s*\|?\s*\d+\s*\|?\s*>|\Z)", re.S)
+# Line markers as models write them: "<|1|>", "<1>", "< |1| >", and "<|16|" with the ">" lost.
+# Without a pipe the ">" is required, so a "<3" heart in a translation is not a marker.
+_MARK_RE = re.compile(r"<\s*\|\s*(\d+)\s*\|?\s*>?|<\s*(\d+)\s*\|?\s*>")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 
 
@@ -38,14 +41,21 @@ rough, polite, childish, archaic, cute, sarcastic. Never translate word-for-word
 - Japanese drops subjects and objects. Work out who is speaking and who is meant from the page image \
 (if given), the previous pages and the surrounding lines.
 - Lines are separate text boxes in reading order. A sentence may run across several boxes: translate \
-each box so it reads naturally in sequence.
+each box so it reads naturally in sequence, but every translation carries its own line's meaning. Never move \
+content into another line or leave a line's meaning out.
+- Leave out marks that only label a speaker or a bullet at the start of a line (such as ○ ● ◆ ・).
 - The text came from OCR and may contain errors, often look-alike kanji (e.g. 閉/開, 案/薬). Use the page image
   (if given) and the context to work out what was really written, and translate that.
 - Sound effects and onomatopoeia: a short English sound effect (e.g. "THUMP", "Rumble...").
 - {honorifics}
 - Keep "...", "!" and "?" where they carry tone. No notes or explanations.
+- Lettering space is limited. Where a line's room is given (in characters), keep within it: choose a shorter
+  natural phrasing rather than a literal one, but keep what matters.
 {glossary}
-Answer with exactly one line per input line, in the form <|n|>translation, using the same numbers."""
+{answer}"""
+
+ANSWER_JSON = "Answer with a JSON object that maps each line number to its translation."
+ANSWER_LINES = "Answer with exactly one line per input line, in the form <|n|>translation, using the same numbers."
 
 HONORIFICS = {
     "keep": "Keep honorifics such as -san, -chan, -kun, -sama and senpai as they are.",
@@ -89,10 +99,13 @@ class History:
 
 
 def build_messages(lines: list[str], ids: list[int], history: History, *, glossary: str = "",
-                   honorifics: str = "keep", image_url: str | None = None) -> list[dict]:
-    """Chat messages for translating lines[i] for each i in ids (0-based)."""
+                   honorifics: str = "keep", image_url: str | None = None, room: dict[str, int] | None = None,
+                   json_answer: bool = True) -> list[dict]:
+    """Chat messages for translating lines[i] for each i in ids (0-based). room: characters of lettering space
+    by source line."""
     gloss = f"\nGlossary (always use these renderings):\n{glossary.strip()}\n" if glossary.strip() else ""
-    system = SYSTEM_PROMPT.format(honorifics=HONORIFICS.get(honorifics, HONORIFICS["keep"]), glossary=gloss)
+    system = SYSTEM_PROMPT.format(honorifics=HONORIFICS.get(honorifics, HONORIFICS["keep"]), glossary=gloss,
+                                  answer=ANSWER_JSON if json_answer else ANSWER_LINES)
     parts = []
     ctx = history.render()
     if ctx:
@@ -100,6 +113,9 @@ def build_messages(lines: list[str], ids: list[int], history: History, *, glossa
     if image_url:
         parts.append("The attached image is the current page, for context: speakers, expressions, situation.")
     parts.append("Translate these lines from the current page:\n" + "\n".join(f"<|{i + 1}|>{lines[i]}" for i in ids))
+    sized = [f"{i + 1}: {room[lines[i]]}" for i in ids if room and lines[i] in room]
+    if sized:
+        parts.append("Room for each line, in characters (roughly): " + ", ".join(sized))
     text = "\n\n".join(parts)
     content: str | list = text
     if image_url:
@@ -107,14 +123,34 @@ def build_messages(lines: list[str], ids: list[int], history: History, *, glossa
     return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
+def answer_schema(ids: list[int]) -> dict:
+    """JSON schema for the answer: every line number (1-based) present, each a string."""
+    keys = [str(i + 1) for i in ids]
+    return {"type": "object", "properties": {k: {"type": "string"} for k in keys}, "required": keys,
+            "additionalProperties": False}
+
+
 def parse_reply(text: str) -> dict[int, str]:
-    """Map of 1-based line number to translation."""
+    """Map of 1-based line number to translation, from a JSON object or from <|n|> lines."""
     text = _THINK_RE.sub("", text or "")
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(text[start:end + 1])
+            if isinstance(obj, dict):
+                parsed = {int(k): v.strip() for k, v in obj.items()
+                          if str(k).strip().isdigit() and isinstance(v, str) and v.strip()}
+                if parsed:
+                    return parsed
+        except ValueError:
+            pass
     out: dict[int, str] = {}
-    for num, body in _REPLY_RE.findall(text):
-        body = body.strip()
-        if body and int(num) not in out:
-            out[int(num)] = body
+    marks = list(_MARK_RE.finditer(text))
+    for k, m in enumerate(marks):
+        num = int(m.group(1) or m.group(2))
+        body = text[m.end():marks[k + 1].start() if k + 1 < len(marks) else len(text)].strip()
+        if body and num not in out:
+            out[num] = body
     return out
 
 

@@ -199,6 +199,7 @@ class Daemon:
             self.session.image_url = self._vision_image(region)
             with self.session.lock:
                 self.session.sent = self.session.translated = 0
+                self.session.room = {}
             rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"])
             if self.session.sent and not self.session.translated:
                 raise RuntimeError("The model gave no usable translation (see journalctl --user -u honyaku).")

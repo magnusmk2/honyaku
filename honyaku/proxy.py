@@ -26,6 +26,8 @@ class Session:
         self.last_used = 0.0
         self.sent = 0         # Japanese lines sent / translated for the current capture (reset per capture)
         self.translated = 0
+        self.room: dict[str, int] = {}   # lettering space per source line, from the engine host (per capture)
+        self.json_ok = True              # False once the model server refuses response_format json_schema
         self.lock = threading.Lock()
 
     def glossary(self) -> str:
@@ -65,10 +67,12 @@ class Session:
             image = self.image_url if llm.get("vision") else None
         want = {i + 1 for i in ids}
         got: dict[int, str] = {}
+        room = dict(self.room)
         for attempt_image in ([image, None] if image else [None]):
-            msgs = core.build_messages(lines, ids, history, glossary=self.glossary(),
-                                       honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image)
-            got = {k: v for k, v in core.parse_reply(self._chat(msgs)).items() if k in want}
+            msgs = core.build_messages(lines, ids, history, glossary=self.glossary(), room=room,
+                                       honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image,
+                                       json_answer=self.json_ok)
+            got = {k: v for k, v in core.parse_reply(self._answer(msgs, ids)).items() if k in want}
             if len(got) >= len(want):
                 break
             log.warning("model answered %d of %d lines; retrying", len(got), len(want))
@@ -81,7 +85,24 @@ class Session:
             log.info("%s  =>  %s", lines[i], got.get(i + 1, "(untranslated)"))
         return core.assemble(lines, got)
 
-    def _chat(self, messages: list[dict], max_tokens: int = 4096) -> str:
+    def _answer(self, messages: list[dict], ids: list[int]) -> str:
+        """Ask for a JSON answer held to a schema (grammar-constrained on llama.cpp); if the server refuses
+        response_format, remember that and use numbered lines from then on."""
+        if self.json_ok:
+            fmt = {"type": "json_schema",
+                   "json_schema": {"name": "translations", "strict": True, "schema": core.answer_schema(ids)}}
+            try:
+                return self._chat(messages, response_format=fmt)
+            except urllib.error.HTTPError as e:
+                if e.code not in (400, 422, 501):
+                    raise
+                log.warning("model server refused JSON answers (HTTP %d); using numbered lines", e.code)
+                self.json_ok = False
+                text = messages[0]["content"].replace(core.ANSWER_JSON, core.ANSWER_LINES)
+                messages = [{**messages[0], "content": text}, *messages[1:]]
+        return self._chat(messages)
+
+    def _chat(self, messages: list[dict], max_tokens: int = 4096, response_format: dict | None = None) -> str:
         llm = self.cfg["llm"]
         if not llm.get("model"):
             raise RuntimeError("no model set: put [llm] url and model in ~/.config/honyaku/config.toml")
@@ -90,6 +111,8 @@ class Session:
             "max_tokens": max_tokens, "stream": False,
             "chat_template_kwargs": {"enable_thinking": False},  # thinking models: answer directly
         }
+        if response_format:
+            body["response_format"] = response_format
         headers = {"Content-Type": "application/json"}
         if llm.get("api_key"):
             headers["Authorization"] = "Bearer " + llm["api_key"]
@@ -120,6 +143,13 @@ def serve(session: Session, port: int) -> ThreadingHTTPServer:
                 self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            if self.path.rstrip("/") == "/honyaku/room":  # from the engine host, before it asks for translations
+                try:
+                    room = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                    session.room = {str(k): int(v) for k, v in room.items()}
+                except (ValueError, AttributeError) as e:
+                    return self._send(400, {"error": str(e)})
+                return self._send(200, {"ok": True})
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 return self._send(404, {"error": {"message": "not found"}})
             try:

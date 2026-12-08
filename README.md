@@ -132,6 +132,7 @@ Then remove the two keybind lines from your Hyprland config.
 ```sh
 python3 -I scripts/check_project.py
 python3 -m unittest tests/test_core.py
+~/.local/src/manga-image-translator/.venv/bin/python -m unittest tests/test_layout.py   # needs numpy, OpenCV, freetype
 ```
 
 `tests/cachyos/` is an end-to-end suite in a clean CachyOS container: `install.sh` from a `git archive`, the real
