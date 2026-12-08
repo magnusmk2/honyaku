@@ -46,8 +46,8 @@ Then:
 
 The first translation downloads the engine's models (about 700 MB).
 
-**Local model (optional):** `install.sh --local` downloads llama.cpp (official CUDA build) and Gemma 4 26B-A4B
-uncensored, Q5_K_M with its image encoder (about 21 GB), and enables `[local]` in the config. Chosen by benchmark
+**Local model (optional):** `sudo pacman -S --needed llama-cpp ggml-cuda`, then `install.sh --local` downloads
+Gemma 4 26B-A4B uncensored, Q5_K_M with its image encoder (about 21 GB), and enables `[local]` in the config. Chosen by benchmark
 on real pages against an official human translation: it matched or beat the same model at Q8 on a server, and was
 faster and more accurate than Sugoi 14B Ultra, Shisa V2.1 8B and VNTL 8B. On an RTX 5090 a 21-line page takes
 2.8 s to translate (about 12 s on a llama-swap server running the model on Vulkan).

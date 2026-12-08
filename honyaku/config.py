@@ -33,7 +33,7 @@ DEFAULTS = {
     },
     "local": {  # a model on this machine's GPU, used when free; [llm] is the fallback
         "enabled": False,
-        "server": "~/.local/share/honyaku/llama.cpp/run-server.sh",   # llama-server, or a wrapper that runs it
+        "server": "/usr/bin/llama-server",   # Arch/CachyOS: llama-cpp + ggml-cuda
         "library_path": [],
         "model": "",             # GGUF file
         "mmproj": "",            # image encoder GGUF for models that can see the page (empty: text only)

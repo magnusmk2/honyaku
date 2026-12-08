@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install or update honyaku for the current user. Safe to run again. Never uses sudo.
 #   install.sh --print-binds   only print the Hyprland keybind lines
-#   install.sh --local         also set up a local translation model on an NVIDIA GPU (about 21 GB download)
+#   install.sh --local         also set up a local translation model on an NVIDIA GPU (needs llama-cpp + ggml-cuda;
+#                              about 21 GB download)
 #   HONYAKU_ENGINE_DIR   engine checkout (default ~/.local/src/manga-image-translator)
 #   HONYAKU_TORCH_INDEX  PyTorch wheel index (default CUDA 13.0; use .../whl/cpu without an NVIDIA GPU)
 set -eu
@@ -71,28 +72,15 @@ ln -sf "$HERE/bin/honyaku" "$HOME/.local/bin/honyaku"
 [ -e "$CONF/config.toml" ] || { cp "$HERE/config.example.toml" "$CONF/config.toml"; say "wrote $CONF/config.toml: set [llm] url and model"; }
 [ -e "$CONF/glossary.txt" ] || cp "$HERE/glossary.example.txt" "$CONF/glossary.txt"
 
-# 5. Optional: a local translation model (llama.cpp CUDA build + Gemma 4 26B-A4B), used when the GPU is free
+# 5. Optional: a local translation model (llama.cpp with CUDA + Gemma 4 26B-A4B), used when the GPU is free
 if [ "$LOCAL" = 1 ]; then
-    LL=$HOME/.local/share/honyaku/llama.cpp
-    LLAMA_BUILD=b13077   # official ggml-org release, CUDA 13.5; tested 2026-12-08
+    if ! command -v llama-server >/dev/null 2>&1 || ! pacman -Q ggml-cuda >/dev/null 2>&1; then
+        echo "The local model needs llama.cpp with CUDA: sudo pacman -S --needed llama-cpp ggml-cuda" >&2
+        exit 1
+    fi
     MODELS=$HOME/.local/share/honyaku/models
     HF=https://huggingface.co/llmfan46/gemma-4-26B-A4B-it-ultra-uncensored-heretic-GGUF/resolve/main
-    mkdir -p "$LL/$LLAMA_BUILD" "$MODELS"
-    if [ ! -x "$LL/$LLAMA_BUILD/llama-$LLAMA_BUILD/llama-server" ]; then
-        say "downloading llama.cpp $LLAMA_BUILD (CUDA 13.5)"
-        for f in "llama-$LLAMA_BUILD-bin-ubuntu-cuda-13.5-x64.tar.gz" "cudart-llama-$LLAMA_BUILD-bin-ubuntu-cuda-13.5-x64.tar.gz"; do
-            curl -fL --progress-bar -o "$LL/$LLAMA_BUILD/$f" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/$f"
-            tar -C "$LL/$LLAMA_BUILD" -xzf "$LL/$LLAMA_BUILD/$f" && rm "$LL/$LLAMA_BUILD/$f"
-        done
-    fi
-    cat > "$LL/run-server.sh" <<EOF2
-#!/bin/sh
-# Start llama.cpp's server ($LLAMA_BUILD, CUDA) with its bundled CUDA runtime.
-D=\$(cd "\$(dirname "\$0")" && pwd)/$LLAMA_BUILD
-export LD_LIBRARY_PATH="\$D/llama-$LLAMA_BUILD:\$D/cudart-llama-$LLAMA_BUILD-bin-ubuntu-cuda-13.5-x64"
-exec "\$D/llama-$LLAMA_BUILD/llama-server" "\$@"
-EOF2
-    chmod +x "$LL/run-server.sh"
+    mkdir -p "$MODELS"
     for f in gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q5_K_M.gguf gemma-4-26B-A4B-it-mmproj-BF16.gguf; do
         [ -s "$MODELS/$f" ] || { say "downloading $f"; curl -fL -C - --progress-bar -o "$MODELS/$f" "$HF/$f"; }
     done
