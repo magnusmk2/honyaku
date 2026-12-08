@@ -200,4 +200,7 @@ class LocalModel:
                 self.stop("game running: " + game)
             elif self.state == "ready" and time.time() - self.last_used > idle:
                 self.stop("idle")
+            elif (self.state == "ready" and time.time() - self.last_used > 30
+                  and free_gpu_mb() < int(self.cfg.get("low_mb", 1000))):
+                self.stop("GPU memory low")  # something else needs the memory: make room, use the server
             time.sleep(3)

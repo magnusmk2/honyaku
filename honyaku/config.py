@@ -41,7 +41,8 @@ DEFAULTS = {
         "slots": 3,              # parallel requests (busy pages are split into this many shares)
         "context": 8192,         # per slot
         "idle_minutes": 10,      # stop and free the GPU after this long unused
-        "needs_mb": 21000,       # free GPU memory needed to start it (Gemma 4 26B Q5 + image encoder: ~19.8 GB)
+        "needs_mb": 23000,       # free GPU memory to start it: Gemma 4 26B Q5 + encoder ~21.6 GB, + engine peaks
+        "low_mb": 1000,          # idle and less than this free on the GPU: unload to make room
         "game_processes": [],    # extra process names that count as a game (Steam, Proton, Wine are built in)
     },
     "proxy": {"port": 5010},

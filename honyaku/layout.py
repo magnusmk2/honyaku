@@ -64,7 +64,9 @@ class Lettering:
     def font(self, size: int, fallback: bool = False) -> ImageFont.FreeTypeFont:
         key = (size, fallback)
         if key not in self._fonts:
-            self._fonts[key] = ImageFont.truetype(self.paths[fallback], size)
+            # Basic layout: Latin lettering needs no complex shaping, and raqm failed intermittently under memory
+            # pressure ("raqm_layout() failed"), turning a whole page into an error.
+            self._fonts[key] = ImageFont.truetype(self.paths[fallback], size, layout_engine=ImageFont.Layout.BASIC)
         return self._fonts[key]
 
     def runs(self, text: str) -> list[tuple[str, bool]]:

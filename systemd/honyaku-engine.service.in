@@ -9,6 +9,8 @@ Environment=PYTHONPATH=@HONYAKU_DIR@:@ENGINE_DIR@ PYTHONUNBUFFERED=1
 Environment=HONYAKU_TRANSLATOR=http://127.0.0.1:5010
 # Idle models leave GPU memory after this many seconds.
 Environment=HONYAKU_MODELS_TTL=900
+# Less fragmentation and reservation on a GPU shared with the local translation model.
+Environment=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 ExecStart=@ENGINE_DIR@/.venv/bin/python -m honyaku.engine_host
 Restart=on-failure
 RestartSec=5

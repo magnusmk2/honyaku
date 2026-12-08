@@ -19,6 +19,7 @@ import urllib.request
 
 import cv2
 import numpy as np
+import torch
 from aiohttp import web
 from PIL import Image
 
@@ -237,6 +238,7 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
             translator.vision = int(request.headers.get("X-Vision", "0") or 0)
             ctx = await translator.translate(image, config)
             timings = dict(translator.timings, decode=t_decode)
+            torch.cuda.empty_cache()  # give cached blocks back: the GPU is shared with the local model and the desktop
         if ctx.result is None:
             raise web.HTTPInternalServerError(text="engine produced no image")
         t = time.monotonic()

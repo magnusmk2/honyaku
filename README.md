@@ -98,7 +98,8 @@ honyaku status                           # what each monitor is doing
 | `[overlay] cache_mb` | `512` | translated screens kept for instant re-show |
 | `[local] enabled`, `model`, `mmproj` | off | the local model (set by `install.sh --local`) |
 | `[local] idle_minutes` | `10` | free the GPU after this long unused |
-| `[local] needs_mb` | `21000` | free GPU memory needed to start it |
+| `[local] needs_mb` | `23000` | free GPU memory needed to start it (the model uses about 21.6 GB) |
+| `[local] low_mb` | `1000` | when idle and less than this is free, unload it to make room |
 | `[local] game_processes` | `[]` | extra process names that count as a game |
 
 Engine settings that differ from manga-image-translator's defaults are in
