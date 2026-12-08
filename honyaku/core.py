@@ -43,6 +43,7 @@ content into another line or leave a line's meaning out.
 {glossary}
 {answer}"""
 
+IMAGE_NOTE = "The attached image is the current page, for context: speakers, expressions, situation."
 ANSWER_JSON = "Answer with a JSON object that maps each line number to its translation."
 ANSWER_LINES = "Answer with exactly one line per input line, in the form <|n|>translation, using the same numbers."
 
@@ -100,7 +101,7 @@ def build_messages(lines: list[str], ids: list[int], history: History, *, glossa
     if ctx:
         parts.append("Previous pages, already translated (context only, do not repeat):\n" + ctx)
     if image_url:
-        parts.append("The attached image is the current page, for context: speakers, expressions, situation.")
+        parts.append(IMAGE_NOTE)
     if page and set(page) != set(ids):  # a share of a busy page: show the whole page, translate only this share
         parts.append("All lines on this page (context only):\n" + "\n".join(f"<|{i + 1}|>{lines[i]}" for i in page))
     parts.append("Translate these lines from the current page:\n" + "\n".join(f"<|{i + 1}|>{lines[i]}" for i in ids))

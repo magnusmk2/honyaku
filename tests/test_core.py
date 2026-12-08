@@ -67,6 +67,28 @@ class Split(unittest.TestCase):
         self.assertIn("Translate these lines from the current page:\n<|3|>う", msgs[1]["content"])
 
 
+class Settings(unittest.TestCase):
+    def test_broken_file_falls_back_to_defaults_with_an_error(self):
+        import tempfile
+        from pathlib import Path
+
+        from honyaku import config
+        with tempfile.TemporaryDirectory() as d:
+            old = config.CONFIG_DIR
+            config.CONFIG_DIR = Path(d)
+            try:
+                (Path(d) / "config.toml").write_text('[llm]\nvision = true\nvision = false\n')
+                cfg = config.load()
+                self.assertIn("line 3", cfg["error"])
+                self.assertEqual(cfg["llm"]["url"], config.DEFAULTS["llm"]["url"])
+                (Path(d) / "config.toml").write_text('[llm]\nmodel = "m"\n')
+                cfg = config.load()
+                self.assertNotIn("error", cfg)
+                self.assertEqual(cfg["llm"]["model"], "m")
+            finally:
+                config.CONFIG_DIR = old
+
+
 class HistoryTest(unittest.TestCase):
     def test_limits_and_dedupe(self):
         h = core.History(max_pages=2)

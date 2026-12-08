@@ -2,7 +2,7 @@
 layer-shell surface exactly over the original. Each monitor has its own slot, so screens don't affect each other."""
 from __future__ import annotations
 
-import base64
+import contextlib
 import hashlib
 import itertools
 import logging
@@ -55,11 +55,9 @@ class Result:
 
 def notify(summary: str, body: str = "") -> None:
     log.warning("%s: %s", summary, body)
-    try:
+    with contextlib.suppress(OSError):
         subprocess.Popen(["notify-send", "-a", "honyaku", "-i", "accessories-dictionary", summary, body],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        pass
 
 
 class Daemon:
@@ -90,6 +88,8 @@ class Daemon:
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: app.quit() or False)
         self._serve_socket()
         log.info("ready; socket %s", SOCKET)
+        if self.cfg.get("error"):
+            notify("honyaku settings could not be read", self.cfg["error"][:300] + " — using defaults")
 
     def _serve_socket(self) -> None:
         daemon = self
@@ -198,25 +198,16 @@ class Daemon:
         if result is None:
             if not self.session.local.usable() and self.session.idle_seconds() > 60:
                 self.session.warm()  # start loading the server's model while the engine reads the screen
-            self.session.image_url = self._vision_image(region)
             with self.session.lock:
                 self.session.sent = self.session.translated = 0
-            rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"])
+            vision = int(self.cfg["llm"]["vision_size"]) if self.cfg["llm"].get("vision") else 0
+            rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision)
             if self.session.sent and not self.session.translated:
                 raise RuntimeError("The model gave no usable translation (see journalctl --user -u honyaku).")
             result = Result(rgb if regions and self.session.translated else None, w, h)
             self._remember(key, result)
         log.info("timing: capture %.2f s, translate %.2f s", t1 - t0, time.monotonic() - t1)
         GLib.idle_add(self._finish, job, mon["name"], region, result, None)
-
-    def _vision_image(self, region) -> str | None:
-        llm = self.cfg["llm"]
-        if not llm.get("vision"):
-            return None
-        scale = min(1.0, int(llm["vision_size"]) / max(region.w, region.h))
-        jpg = subprocess.run(["grim", "-g", region.grim(), "-s", f"{scale:.3f}", "-t", "jpeg", "-q", "85", "-"],
-                             capture_output=True, check=True).stdout
-        return "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
 
     def _remember(self, key: str, result: Result) -> None:
         budget = int(self.cfg["overlay"]["cache_mb"]) * 1024 * 1024

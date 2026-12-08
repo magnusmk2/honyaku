@@ -24,8 +24,15 @@ class Region:
         return f"{self.x},{self.y} {self.w}x{self.h}"
 
 
-def _hypr(what: str):
-    return json.loads(subprocess.run(["hyprctl", what, "-j"], capture_output=True, text=True, check=True).stdout)
+def _hypr(what: str, default=None):
+    """hyprctl's JSON output; with a default, failures return it instead of raising."""
+    try:
+        out = subprocess.run(["hyprctl", what, "-j"], capture_output=True, text=True, check=True, timeout=3).stdout
+        return json.loads(out)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if default is None:
+            raise
+        return default
 
 
 def monitors() -> list[dict]:
@@ -76,12 +83,14 @@ def capture(region: Region) -> bytes:
     return subprocess.run(["grim", "-g", region.grim(), "-t", "ppm", "-"], capture_output=True, check=True).stdout
 
 
-def translate_image(image: bytes, engine: dict) -> tuple[bytes, int, int, int]:
-    """Send a capture to honyaku's engine host. Returns raw RGB pixels, width, height and regions drawn."""
+def translate_image(image: bytes, engine: dict, vision: int = 0) -> tuple[bytes, int, int, int]:
+    """Send a capture to honyaku's engine host. vision: longest side of the page picture the model gets (0: none).
+    Returns raw RGB pixels, width, height and regions drawn."""
     base = json.loads(Path(engine["config"]).expanduser().read_text())
     cfg = core.engine_config(base, core.image_size(image)[1], int(engine.get("upscale_below", 0)))
     req = urllib.request.Request(engine["url"].rstrip("/") + "/translate", image,
-                                 {"Content-Type": "application/octet-stream", "X-Config": json.dumps(cfg)})
+                                 {"Content-Type": "application/octet-stream", "X-Config": json.dumps(cfg),
+                                  "X-Vision": str(vision)})
     try:
         with urllib.request.urlopen(req, timeout=float(engine["timeout"])) as r:
             return r.read(), int(r.headers["X-Width"]), int(r.headers["X-Height"]), int(r.headers["X-Regions"])

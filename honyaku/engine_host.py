@@ -8,6 +8,7 @@ POST /translate   body: the capture (PNG or PPM); header X-Config: engine settin
 GET  /health      -> "ok"
 """
 import asyncio
+import base64
 import io
 import json
 import logging
@@ -16,6 +17,7 @@ import sys
 import time
 import urllib.request
 
+import cv2
 import numpy as np
 from aiohttp import web
 from PIL import Image
@@ -23,11 +25,62 @@ from PIL import Image
 from manga_translator import Config, MangaTranslator
 from manga_translator.args import parser
 from manga_translator.utils import BASE_PATH
+from manga_translator.ocr import model_48px
+from manga_translator.utils import sort as sort_module
+from manga_translator.utils.panel.kumikolib import Kumiko
+from manga_translator.utils.panel.lib import page as panel_page
 
 from honyaku import layout
 
 log = logging.getLogger("honyaku.engine")
 FONTS = os.path.join(BASE_PATH, "fonts")
+PANEL_SIZE = 1200   # panels are found on a copy no larger than this: borders are large structures
+
+
+class _PanelCv:
+    """cv2 as upstream's panel finder (Kumiko) needs it: images from memory instead of a temporary PNG, and line
+    segments in the (N, 1, 4) shape it indexes (OpenCV 5 returns (N, 4), so every page failed with IndexError)."""
+
+    def __init__(self, img):
+        self.img = img
+
+    def __getattr__(self, name):
+        return getattr(cv2, name)
+
+    def imread(self, _filename, *_args):
+        return self.img
+
+    def createLineSegmentDetector(self, *args):
+        lsd = cv2.createLineSegmentDetector(*args)
+
+        class Detector:
+            def detect(self, image):
+                lines, *rest = lsd.detect(image)
+                return (None if lines is None else lines.reshape(-1, 1, 4), *rest)
+        return Detector()
+
+
+def _panels(img_rgb: np.ndarray, rtl: bool = True) -> list:
+    """Upstream's get_panels_from_array, fixed for OpenCV 5, in memory, on a downscaled copy."""
+    h, w = img_rgb.shape[:2]
+    k = min(1.0, PANEL_SIZE / max(h, w))
+    small = cv2.resize(img_rgb, (round(w * k), round(h * k)), interpolation=cv2.INTER_AREA) if k < 1 else img_rgb
+    panel_page.cv = _PanelCv(small)
+    try:
+        kumiko = Kumiko({"rtl": rtl})
+        kumiko.parse_image("page.png")
+        panels = kumiko.get_infos()[0]["panels"]
+    finally:
+        panel_page.cv = cv2
+    return [[round(v / k) for v in p] for p in panels]
+
+
+sort_module.get_panels_from_array = _panels
+
+# OCR reads text lines in batches of 16; with 64 a busy screen is one pass instead of two (0.64 -> 0.38 s on 20
+# lines). Measured on the benchmark pages: the same text, apart from one stray "." no longer read.
+_ocr_chunks = model_48px.chunks
+model_48px.chunks = lambda items, _size: _ocr_chunks(items, 64)
 
 
 class HonyakuTranslator(MangaTranslator):
@@ -37,24 +90,55 @@ class HonyakuTranslator(MangaTranslator):
     translator_url = os.environ.get("HONYAKU_TRANSLATOR", "http://127.0.0.1:5010")
     font = layout.Lettering(os.path.join(FONTS, "anime_ace_3.ttf"), os.path.join(FONTS, "Arial-Unicode-Regular.ttf"))
     input_height = 0
+    vision = 0          # longest side of the page picture for the model (0: none), per request
+    timings: dict[str, float] = {}
 
     def _scale(self, ctx) -> float:
         return ctx.img_rgb.shape[0] / self.input_height if self.input_height else 1.0
+
+    def _set_image_context(self, config, image=None):
+        """Upstream PNG-encodes every image to name debug folders after its MD5 (0.4 s on a 4K screen); honyaku
+        uses neither debug folders nor batch mode, so keep the same fields without the hash."""
+        self._current_image_context = {"subfolder": str(int(time.time() * 1000)), "file_md5": "", "config": config}
+
+    async def _timed(self, name: str, coro):
+        t = time.monotonic()
+        try:
+            return await coro
+        finally:
+            self.timings[name] = self.timings.get(name, 0.0) + time.monotonic() - t
+
+    async def _run_detection(self, config, ctx):
+        return await self._timed("detect", super()._run_detection(config, ctx))
+
+    async def _run_ocr(self, config, ctx):
+        return await self._timed("ocr", super()._run_ocr(config, ctx))
+
+    async def _run_textline_merge(self, config, ctx):
+        return await self._timed("merge", super()._run_textline_merge(config, ctx))
+
+    async def _run_upscaling(self, config, ctx):
+        return await self._timed("upscale", super()._run_upscaling(config, ctx))
 
     async def _run_text_translation(self, config, ctx):
         regions = ctx.text_regions or []
         if not regions:
             return []
+        t = time.monotonic()
         boxes = [tuple(int(v) for v in r.xyxy) for r in regions]
         glyphs = [max(8, int(r.font_size)) for r in regions]
         spaces = layout.find_spaces(ctx.img_rgb, ctx.mask_raw, boxes, glyphs)
         lines = [r.text for r in regions]
         room = layout.budgets(spaces, glyphs, lines, self._scale(ctx))
         # Start the translation first, then erase the text while the model writes: neither needs the other.
+        self.timings["spaces"] = time.monotonic() - t
+        t = time.monotonic()
+        picture = _picture(ctx.img_rgb, self.vision) if self.vision else None
+        self.timings["picture"] = time.monotonic() - t
         request = asyncio.get_running_loop().run_in_executor(
-            None, _post_json, self.translator_url + "/translate", {"lines": lines, "room": room})
-        cleaned = await self._erase_early(config, ctx)
-        reply = await request
+            None, _post_json, self.translator_url + "/translate", {"lines": lines, "room": room, "image": picture})
+        cleaned = await self._timed("erase", self._erase_early(config, ctx))
+        reply = await self._timed("wait_model", request)  # the model's time beyond erasing
         kept = []
         for r, sp, text in zip(regions, spaces, reply["translations"], strict=True):
             r.honyaku_space, r.translation = sp, (text or "").strip()
@@ -84,11 +168,17 @@ class HonyakuTranslator(MangaTranslator):
         return done if done is not None else await super()._run_inpainting(config, ctx)
 
     async def _run_text_rendering(self, config, ctx):
+        return await self._timed("letter", self._letter(config, ctx))
+
+    async def _letter(self, config, ctx):
         regions = ctx.text_regions or []
         if not regions:
             return ctx.img_inpainted
-        page, _ = layout.letter_page(ctx.img_inpainted, ctx.img_rgb, ctx.mask_raw, regions, self.font,
-                                     self._scale(ctx), [r.honyaku_space for r in regions])
+        page, lays = layout.letter_page(ctx.img_inpainted, ctx.img_rgb, ctx.mask_raw, regions, self.font,
+                                        self._scale(ctx), [r.honyaku_space for r in regions])
+        tight = [" ".join(lay.lines)[:40] for lay in lays if not lay.fits]
+        if tight:
+            log.info("%d text(s) did not fit at the smallest size: %s", len(tight), "; ".join(tight))
         return page
 
 
@@ -113,6 +203,16 @@ def _restore_untranslated(original, mask, inpainted, regions, kept):
     return mask, inpainted
 
 
+def _picture(img_rgb: np.ndarray, longest: int) -> str:
+    """The page as a small JPEG data URL for the model (made here from the image already in memory: a second
+    scaled capture with grim took 0.3 s on a 4K screen)."""
+    h, w = img_rgb.shape[:2]
+    k = min(1.0, longest / max(h, w))
+    small = cv2.resize(img_rgb, (round(w * k), round(h * k)), interpolation=cv2.INTER_AREA) if k < 1 else img_rgb
+    _, jpg = cv2.imencode(".jpg", cv2.cvtColor(small, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode()
+
+
 def _post_json(url: str, obj) -> dict:
     data = json.dumps(obj, ensure_ascii=False).encode()
     req = urllib.request.Request(url, data, {"Content-Type": "application/json"})
@@ -130,19 +230,25 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         t0 = time.monotonic()
         image = Image.open(io.BytesIO(await request.read()))
         image.load()
+        t_decode = time.monotonic() - t0
         config = Config.model_validate(json.loads(request.headers.get("X-Config", "{}")))
         async with lock:
-            translator.input_height = image.height
+            translator.input_height, translator.timings = image.height, {}
+            translator.vision = int(request.headers.get("X-Vision", "0") or 0)
             ctx = await translator.translate(image, config)
+            timings = dict(translator.timings, decode=t_decode)
         if ctx.result is None:
             raise web.HTTPInternalServerError(text="engine produced no image")
+        t = time.monotonic()
         out = ctx.result.convert("RGB")
+        timings["encode"] = time.monotonic() - t
+        timings["total"] = time.monotonic() - t0
         regions = len(ctx.text_regions or [])
-        log.info("%dx%d -> %dx%d, %d regions, %.2f s", image.width, image.height, out.width, out.height,
-                 regions, time.monotonic() - t0)
+        stages = " ".join(f"{k}={v:.2f}" for k, v in timings.items())
+        log.info("%dx%d -> %dx%d, %d regions: %s", image.width, image.height, out.width, out.height, regions, stages)
         return web.Response(body=out.tobytes(), content_type="application/octet-stream",
                             headers={"X-Width": str(out.width), "X-Height": str(out.height),
-                                     "X-Regions": str(regions)})
+                                     "X-Regions": str(regions), "X-Timings": stages})
 
     async def health(_: web.Request) -> web.Response:
         return web.Response(text="ok")

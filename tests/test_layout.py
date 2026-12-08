@@ -62,7 +62,7 @@ class Spaces(unittest.TestCase):
         d.rectangle((150, 200, 450, 260), fill="white", outline="black", width=2)
         box = (150, 200, 451, 261)  # the detector's box reaches the caption box's outline
         sp = layout.find_spaces(np.asarray(img), mask_of(img, box), [box], [40])[0]
-        ys, xs = np.nonzero(full_mask(sp, (600, 800)))
+        ys, _ = np.nonzero(full_mask(sp, (600, 800)))
         self.assertGreaterEqual(ys.min(), 195)
         self.assertLessEqual(ys.max(), 266)   # stays in the caption box, not the panel around it
 

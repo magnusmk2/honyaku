@@ -32,6 +32,7 @@ elif what == "activewindow":
             f = find(c)
             if f:
                 return f
+        return None
 
     w = find(sway("get_tree"))
     print(

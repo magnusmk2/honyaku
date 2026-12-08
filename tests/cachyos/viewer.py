@@ -12,7 +12,8 @@ pic.set_content_fit(Gtk.ContentFit.CONTAIN)
 
 
 def load():
-    pic.set_filename(open("/tmp/page-path").read().strip())
+    with open("/tmp/page-path") as f:
+        pic.set_filename(f.read().strip())
     return True
 
 

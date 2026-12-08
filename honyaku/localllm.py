@@ -6,7 +6,6 @@ server. The first request after a break goes to the server while the local model
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -15,6 +14,8 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+
+from . import engine
 
 log = logging.getLogger("honyaku.local")
 UNIT = "honyaku-llm"
@@ -38,9 +39,7 @@ def is_game(argv: list[str], extra: tuple[str, ...] = ()) -> bool:
         return True
     if name.startswith("wine"):                            # wine, wine64, wineserver, wine64-preloader
         return True
-    if name.startswith("python") and len(argv) > 1 and argv[1].endswith("/proton"):  # Proton's launcher script
-        return True
-    return False
+    return name.startswith("python") and len(argv) > 1 and argv[1].endswith("/proton")  # Proton's launcher
 
 
 def game_windows(clients: list[dict]) -> list[str]:
@@ -76,12 +75,7 @@ def game_processes(proc: str = "/proc", extra: tuple[str, ...] = ()) -> list[str
 
 def game_running(extra: tuple[str, ...] = ()) -> str | None:
     """What makes the GPU busy with a game, or None."""
-    try:
-        clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True,
-                                            timeout=3).stdout or "[]")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        clients = []
-    windows = game_windows(clients)
+    windows = game_windows(engine._hypr("clients", default=[]))
     if windows:
         return "window " + windows[0]
     procs = game_processes(extra=extra)

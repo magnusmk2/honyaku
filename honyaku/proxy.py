@@ -21,7 +21,6 @@ class Session:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.history = core.History(max_pages=int(cfg["translation"]["context_pages"]))
-        self.image_url: str | None = None
         self.last_used = 0.0
         self.sent = 0         # Japanese lines sent / translated for the current capture (reset per capture)
         self.translated = 0
@@ -52,8 +51,9 @@ class Session:
         with self.lock:
             self.history.clear()
 
-    def translate(self, lines: list[str], room: list[int] | None = None) -> list[str | None]:
-        """Translations for each line (None where there is nothing to translate or the model gave nothing)."""
+    def translate(self, lines: list[str], room: list[int] | None = None, image: str | None = None) -> list[str | None]:
+        """Translations for each line (None where there is nothing to translate or the model gave nothing).
+        image: the page as a data URL, for the model to see speakers and situation."""
         ids = [i for i, line in enumerate(lines) if core.has_japanese(line)]
         if not ids:
             return [None] * len(lines)
@@ -61,7 +61,6 @@ class Session:
             if self.idle_seconds() / 60 > float(self.cfg["translation"]["reset_after_minutes"]):
                 self.history.clear()
             history = core.History(self.history.max_pages, self.history.max_chars, list(self.history.pages))
-            image = self.image_url if self.cfg["llm"].get("vision") else None
         rooms = {lines[i]: room[i] for i in ids if room and i < len(room) and room[i]}
         glossary = self.glossary()
         shares = core.split_lines(ids, int(self.cfg["llm"].get("parallel", 1)))
@@ -168,14 +167,13 @@ def _without_images(messages: list[dict]) -> list[dict]:
         c = m.get("content")
         if isinstance(c, list):
             c = "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
-            c = c.replace("The attached image is the current page, for context: speakers, expressions, situation.\n\n",
-                          "")
+            c = c.replace(core.IMAGE_NOTE + "\n\n", "")
         out.append({**m, "content": c})
     return out
 
 
 def serve(session: Session, port: int) -> ThreadingHTTPServer:
-    """POST /translate {"lines": [...], "room": [...]} -> {"translations": [... or null]}"""
+    """POST /translate {"lines": [...], "room": [...], "image": data URL or null} -> {"translations": [...]}"""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
@@ -190,13 +188,15 @@ def serve(session: Session, port: int) -> ThreadingHTTPServer:
 
         def do_POST(self):
             if self.path.rstrip("/") != "/translate":
-                return self._send(404, {"error": "not found"})
+                self._send(404, {"error": "not found"})
+                return
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                out = session.translate([str(x) for x in req["lines"]], req.get("room"))
+                out = session.translate([str(x) for x in req["lines"]], req.get("room"), req.get("image"))
             except Exception as e:
                 log.exception("translation failed")
-                return self._send(502, {"error": str(e)})
+                self._send(502, {"error": str(e)})
+                return
             self._send(200, {"translations": out})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)

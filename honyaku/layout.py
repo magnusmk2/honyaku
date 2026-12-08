@@ -394,7 +394,7 @@ def _split_word(word: str, measure, width: float) -> list[str]:
             cur = ch
         else:
             cur += ch
-    return pieces + [cur]
+    return [*pieces, cur]
 
 
 def _try(sp: Space, words, font: Lettering, size: int, lead: float, cx: float, cy: float,

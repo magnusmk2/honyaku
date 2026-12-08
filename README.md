@@ -90,7 +90,7 @@ honyaku status                           # what each monitor is doing
 |---|---|---|
 | `[llm] url`, `model`, `api_key` | | the model server |
 | `[llm] vision` | `true` | send a picture of the page with the text |
-| `[llm] vision_size` | `768` | longest side of that picture (larger costs prompt time) |
+| `[llm] vision_size` | `768` | longest side of that picture (made by the engine from the capture) |
 | `[llm] parallel` | `3` | busy pages are split into this many requests at once (needs a server with parallel slots; 1 = off) |
 | `[translation] honorifics` | `keep` | `keep` (-san, senpai) or `drop` (localize them) |
 | `[translation] context_pages` | `3` | previous pages given as context |
@@ -121,8 +121,9 @@ manga-ocr. That file is read on every translation; changes to `config.toml` need
    consistent across the page, then lettered with a fallback font for symbols.
 5. The result is shown on a layer-shell surface exactly over the original.
 
-Measured on an RTX 5090 with the model on a separate server: 3.2 s (1440p) to 3.9 s (4K) per screen in the engine,
-of which about 1.7 s is the model writing the English.
+Measured with `scripts/benchmark.py` on an RTX 5090 with the local model (median of warm runs, engine time):
+0.9-1.0 s for a page or screen with a few texts, 1.5 s with 12 texts, 2.2 s for a busy 4K screen with 20 texts.
+Run it yourself with `scripts/benchmark.py IMAGE...`; it prints the time of every stage.
 
 ## Troubleshooting
 
@@ -159,7 +160,7 @@ Then remove the two keybind lines from your Hyprland config.
 
 ```sh
 python3 -I scripts/check_project.py
-python3 -m unittest tests/test_core.py
+python3 -m unittest tests/test_core.py tests/test_local.py
 ~/.local/src/manga-image-translator/.venv/bin/python -m unittest tests/test_layout.py   # needs numpy, OpenCV, freetype
 ```
 

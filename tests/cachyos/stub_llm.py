@@ -19,7 +19,8 @@ class H(BaseHTTPRequestHandler):
         with open("/tmp/llm-requests.jsonl", "a") as f:
             f.write(json.dumps(req) + "\n")
         try:
-            mode = open("/tmp/llm-mode").read().strip()
+            with open("/tmp/llm-mode") as f:
+                mode = f.read().strip()
         except OSError:
             mode = "ok"
         user = req["messages"][-1]["content"]

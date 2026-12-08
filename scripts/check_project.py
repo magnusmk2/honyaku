@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_FILE_SIZE = 1_000_000
 REQUIRED = ["README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "install.sh", "bin/honyaku",
             "honyaku/engine-config.json", "config.example.toml", "glossary.example.txt"]
-EXECUTABLE = ["install.sh", "bin/honyaku", "scripts/check_project.py", "tests/cachyos/start.sh",
+EXECUTABLE = ["install.sh", "bin/honyaku", "scripts/check_project.py", "scripts/benchmark.py", "tests/cachyos/start.sh",
               "tests/cachyos/sync.sh", "tests/cachyos/u.sh", "tests/cachyos/run_tests.sh",
               "tests/cachyos/stubs/hyprctl", "tests/cachyos/stubs/notify-send"]
 # The container test user's home is a neutral, intended path.

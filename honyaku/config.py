@@ -50,10 +50,16 @@ DEFAULTS = {
 
 
 def load() -> dict:
+    """Defaults updated with config.toml. A broken file is reported in cfg["error"] and the defaults are used, so
+    the daemon still starts and can tell the user instead of crashing."""
     cfg = {k: dict(v) for k, v in DEFAULTS.items()}
     path = CONFIG_DIR / "config.toml"
     if path.exists():
-        with open(path, "rb") as f:
-            for section, values in tomllib.load(f).items():
-                cfg.setdefault(section, {}).update(values)
+        try:
+            with open(path, "rb") as f:
+                for section, values in tomllib.load(f).items():
+                    cfg.setdefault(section, {}).update(values)
+        except (tomllib.TOMLDecodeError, OSError, AttributeError) as e:
+            cfg = {k: dict(v) for k, v in DEFAULTS.items()}
+            cfg["error"] = f"{path}: {e}"
     return cfg
