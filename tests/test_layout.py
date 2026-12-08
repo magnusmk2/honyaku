@@ -89,6 +89,27 @@ class Spaces(unittest.TestCase):
         self.assertFalse((a & b).any())
 
 
+class EarlyErase(unittest.TestCase):
+    def test_untranslated_text_gets_its_original_pixels_back(self):
+        try:
+            from honyaku.engine_host import _restore_untranslated
+        except ImportError as e:
+            self.skipTest(f"engine not importable: {e}")
+
+        class R:
+            def __init__(self, box):
+                self.xyxy = box
+        original = np.full((200, 400, 3), 7, np.uint8)
+        inpainted = np.full((200, 400, 3), 255, np.uint8)
+        mask = np.full((200, 400), 255, np.uint8)
+        kept, dropped = R((20, 20, 120, 80)), R((250, 100, 350, 160))
+        m, out = _restore_untranslated(original, mask, inpainted, [kept, dropped], [kept])
+        self.assertTrue((out[110:150, 260:340] == 7).all())     # dropped text: original back
+        self.assertTrue((out[30:70, 30:110] == 255).all())      # translated text: stays erased
+        self.assertTrue((m[110:150, 260:340] == 0).all())
+        self.assertTrue((inpainted == 255).all())               # input untouched
+
+
 class Text(unittest.TestCase):
     def test_hyphen_break_points(self):
         self.assertEqual(layout.tokens("so re-employment"), ["so", "re-", "\0employment"])

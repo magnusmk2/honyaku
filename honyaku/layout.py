@@ -334,7 +334,7 @@ def _join(cur: str, tok: str) -> str:
     return f"{cur} {tok}" if cur else tok
 
 
-def _pack(words: list[str], caps: list[float], measure, space_w: float) -> list[str] | None:
+def _pack(words: list[str], caps: list[float], measure) -> list[str] | None:
     lines, cur, k = [], "", 0
     for word in words:
         trial = _join(cur, word)
@@ -418,7 +418,7 @@ def _try(sp: Space, words, font: Lettering, size: int, lead: float, cx: float, c
         caps = [(e - s) * FILL for s, e in spans]
         if min(caps) <= 0:
             continue
-        lines = _pack(words, caps, measure, sp.mask.shape[1])
+        lines = _pack(words, caps, measure)
         if lines is None:
             continue
         lines = _balance(words, caps, measure, len(lines)) or lines
@@ -440,7 +440,7 @@ def _balance(words, caps, measure, n) -> list[str] | None:
     lo, hi, best = 0.4, 1.0, None
     for _ in range(7):
         mid = (lo + hi) / 2
-        lines = _pack(words, [c * mid for c in caps[:n]], measure, 0)
+        lines = _pack(words, [c * mid for c in caps[:n]], measure)
         if lines is not None and len(lines) <= n:
             best, hi = lines, mid
         else:

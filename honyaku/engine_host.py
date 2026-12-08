@@ -16,6 +16,7 @@ import sys
 import time
 import urllib.request
 
+import numpy as np
 from aiohttp import web
 from PIL import Image
 
@@ -49,14 +50,38 @@ class HonyakuTranslator(MangaTranslator):
         spaces = layout.find_spaces(ctx.img_rgb, ctx.mask_raw, boxes, glyphs)
         lines = [r.text for r in regions]
         room = layout.budgets(spaces, glyphs, lines, self._scale(ctx))
-        reply = await asyncio.to_thread(_post_json, self.translator_url + "/translate", {"lines": lines, "room": room})
+        # Start the translation first, then erase the text while the model writes: neither needs the other.
+        request = asyncio.get_running_loop().run_in_executor(
+            None, _post_json, self.translator_url + "/translate", {"lines": lines, "room": room})
+        cleaned = await self._erase_early(config, ctx)
+        reply = await request
         kept = []
         for r, sp, text in zip(regions, spaces, reply["translations"], strict=True):
             r.honyaku_space, r.translation = sp, (text or "").strip()
             r.target_lang = config.translator.target_lang
             if r.translation and r.translation != r.text.strip():  # nothing to letter: leave the original as it is
                 kept.append(r)
+        if cleaned is not None:
+            ctx.mask, self.early_inpainted = _restore_untranslated(ctx.img_rgb, *cleaned, regions, kept)
         return kept
+
+    early_inpainted = None
+
+    async def _erase_early(self, config, ctx):
+        """Mask refinement and inpainting for every text, before the translations are back."""
+        try:
+            mask = await super()._run_mask_refinement(config, ctx)
+            ctx.mask = mask
+            inpainted = await super()._run_inpainting(config, ctx)
+            return mask, inpainted
+        except Exception:  # upstream's own path runs after translation instead
+            log.exception("early inpainting failed")
+            ctx.mask = None
+            return None
+
+    async def _run_inpainting(self, config, ctx):
+        done, self.early_inpainted = self.early_inpainted, None
+        return done if done is not None else await super()._run_inpainting(config, ctx)
 
     async def _run_text_rendering(self, config, ctx):
         regions = ctx.text_regions or []
@@ -65,6 +90,27 @@ class HonyakuTranslator(MangaTranslator):
         page, _ = layout.letter_page(ctx.img_inpainted, ctx.img_rgb, ctx.mask_raw, regions, self.font,
                                      self._scale(ctx), [r.honyaku_space for r in regions])
         return page
+
+
+def _restore_untranslated(original, mask, inpainted, regions, kept):
+    """Texts that got no translation keep their original pixels: copy them back over the early inpainting."""
+    dropped = [r for r in regions if r not in kept]
+    if not dropped:
+        return mask, inpainted
+    h, w = mask.shape[:2]
+    keep = np.zeros((h, w), bool)
+    for r in kept:
+        x1, y1, x2, y2 = (int(v) for v in r.xyxy)
+        keep[max(0, y1 - 24):y2 + 24, max(0, x1 - 24):x2 + 24] = True
+    back = np.zeros((h, w), bool)
+    for r in dropped:
+        x1, y1, x2, y2 = (int(v) for v in r.xyxy)
+        back[max(0, y1 - 24):y2 + 24, max(0, x1 - 24):x2 + 24] = True
+    back &= ~keep
+    inpainted, mask = inpainted.copy(), mask.copy()
+    inpainted[back] = original[back]
+    mask[back] = 0
+    return mask, inpainted
 
 
 def _post_json(url: str, obj) -> dict:
