@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+"""Stand-in for hyprctl in the sway test desktop: monitors from swaymsg, the focused window."""
+import json, subprocess, sys
+what = sys.argv[1]
+if what == "monitors":
+    outs = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True).stdout)
+    print(json.dumps([{"name": o["name"], "x": o["rect"]["x"], "y": o["rect"]["y"], "width": o["rect"]["width"],
+                       "height": o["rect"]["height"], "scale": 1.0, "focused": o.get("focused", True)} for o in outs]))
+elif what == "activewindow":
+    def find(n):
+        if n.get("focused") and n.get("app_id"):
+            return n
+        for c in n.get("nodes", []) + n.get("floating_nodes", []):
+            f = find(c)
+            if f:
+                return f
+    tree = json.loads(subprocess.run(["swaymsg", "-t", "get_tree", "-r"], capture_output=True, text=True).stdout)
+    w = find(tree)
+    print(json.dumps({"at": [w["rect"]["x"], w["rect"]["y"]], "size": [w["rect"]["width"], w["rect"]["height"]]} if w else {}))

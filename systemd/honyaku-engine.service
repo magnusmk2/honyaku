@@ -1,0 +1,17 @@
+[Unit]
+Description=honyaku engine (manga-image-translator: detection, OCR, inpainting, lettering)
+Documentation=file://%h/.local/src/honyaku/README.md
+
+[Service]
+WorkingDirectory=%h/.local/src/manga-image-translator
+# Translation requests go to honyaku's proxy, which adds page context and calls the real model.
+Environment=CUSTOM_OPENAI_API_BASE=http://127.0.0.1:5010/v1 CUSTOM_OPENAI_MODEL=honyaku CUSTOM_OPENAI_API_KEY=local
+# --nonce None: upstream's server never sends the nonce its worker checks (server/main.py, 2026-11-18).
+# Both listen on 127.0.0.1 only. --models-ttl frees GPU memory after 15 idle minutes.
+ExecStart=%h/.local/src/manga-image-translator/.venv/bin/python server/main.py --host 127.0.0.1 --port 5003 --use-gpu --nonce None --models-ttl 900
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

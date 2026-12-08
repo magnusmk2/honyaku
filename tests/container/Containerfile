@@ -1,0 +1,4 @@
+# Disposable desktop for click-testing honyaku: headless sway + GTK4 layer shell.
+# Built on the shared test base (sway, grim, python-pywayland, wtype); see the vault's Container-Desktop-Testing runbook.
+FROM localhost/startup-test:latest
+RUN pacman -Sy --noconfirm --needed gtk4 gtk4-layer-shell python-gobject slurp libnotify imagemagick && pacman -Scc --noconfirm

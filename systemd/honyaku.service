@@ -1,0 +1,17 @@
+[Unit]
+Description=honyaku screen translation overlay
+Documentation=file://%h/.local/src/honyaku/README.md
+PartOf=graphical-session.target
+After=graphical-session.target
+Wants=honyaku-engine.service
+
+[Service]
+Environment=PYTHONPATH=%h/.local/src/honyaku
+# gtk4-layer-shell must load before libwayland-client.
+Environment=LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so
+ExecStart=/usr/bin/python3 -m honyaku
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

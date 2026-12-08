@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+"""Send a command to the honyaku daemon. Default: toggle (translate the active window)."""
+import os
+import socket
+import sys
+
+path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "honyaku.sock")
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(path)
+except OSError:
+    print("honyaku is not running: systemctl --user start honyaku", file=sys.stderr)
+    sys.exit(1)
+s.sendall((" ".join(sys.argv[1:]) or "toggle").encode() + b"\n")
+print(s.makefile().readline().strip())

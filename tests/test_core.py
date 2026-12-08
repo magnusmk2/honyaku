@@ -1,0 +1,70 @@
+import unittest
+
+from honyaku import core
+
+
+class ParseQueries(unittest.TestCase):
+    def test_engine_prompt(self):
+        prompt = "Translate into English.\nOriginal:\n<|1|>おい！\n<|2|>待てよ…\n<|3|>ABC\n<|1|>"
+        self.assertEqual(core.parse_queries(prompt), ["おい！", "待てよ…", "ABC"])
+
+    def test_multiline_query(self):
+        self.assertEqual(core.parse_queries("<|1|>一行目\n二行目\n<|2|>次"), ["一行目\n二行目", "次"])
+
+    def test_empty(self):
+        self.assertEqual(core.parse_queries("no numbered lines"), [])
+
+
+class Japanese(unittest.TestCase):
+    def test_detect(self):
+        for s in ("ドドド", "先輩", "々", "ｱｲｳ"):
+            self.assertTrue(core.has_japanese(s), s)
+        for s in ("HELLO", "!!!", "123", "…"):
+            self.assertFalse(core.has_japanese(s), s)
+
+
+class Reply(unittest.TestCase):
+    def test_parse_variants(self):
+        text = "<think>hmm</think><|1|> Hey!\n<2>Wait...\n< |3| >Huh?\n<|1|>dup"
+        self.assertEqual(core.parse_reply(text), {1: "Hey!", 2: "Wait...", 3: "Huh?"})
+
+    def test_assemble_keeps_untranslated_lines(self):
+        out = core.assemble(["おい", "OK", "待て"], {1: "Hey"})
+        self.assertEqual(out, "<|1|>Hey\n<|2|>OK\n<|3|>待て")
+
+
+class Messages(unittest.TestCase):
+    def test_only_japanese_ids_and_original_numbers(self):
+        lines = ["MENU", "おい", "待て"]
+        msgs = core.build_messages(lines, [1, 2], core.History())
+        user = msgs[1]["content"]
+        self.assertIn("<|2|>おい\n<|3|>待て", user)
+        self.assertNotIn("MENU", user)
+
+    def test_image_glossary_honorifics(self):
+        msgs = core.build_messages(["おい"], [0], core.History(), glossary="# x\nキャロット = Carrot",
+                                   honorifics="drop", image_url="data:image/jpeg;base64,AA")
+        self.assertIn("Carrot", msgs[0]["content"])
+        self.assertIn("Localize honorifics", msgs[0]["content"])
+        self.assertEqual(msgs[1]["content"][0]["type"], "image_url")
+
+
+class HistoryTest(unittest.TestCase):
+    def test_limits_and_dedupe(self):
+        h = core.History(max_pages=2)
+        h.add(core.Page(["a"], ["A"]))
+        h.add(core.Page(["b"], ["B"]))
+        h.add(core.Page(["b"], ["B2"]))   # same page again replaces
+        h.add(core.Page(["c"], ["C"]))
+        self.assertEqual([p.target for p in h.pages], [["B2"], ["C"]])
+        self.assertIn("b  =>  B2", h.render())
+
+    def test_char_budget_keeps_newest(self):
+        h = core.History(max_pages=3, max_chars=20)
+        h.add(core.Page(["x" * 30], ["old"]))
+        h.add(core.Page(["new"], ["NEW"]))
+        self.assertEqual(h.render(), "new  =>  NEW")
+
+
+if __name__ == "__main__":
+    unittest.main()
