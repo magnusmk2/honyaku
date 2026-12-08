@@ -181,13 +181,16 @@ r=$(rmse "$OUT/region_orig.png" "$OUT/region_overlay.png"); check "region overla
 $U honyaku toggle region >/dev/null; sleep 1; $U wtype -s 300 -k Escape; sleep 1
 check "Escape cancels selection" '[ "$(st)" = idle ] && ! $U pgrep -x slurp >/dev/null'
 
-echo "== T12 GPU memory released after idle (--models-ttl, shortened to 20 s)"
+echo "== T12 GPU memory released after each page and when idle (TTL shortened to 20 s)"
 $U sh -c 'mkdir -p ~/.config/systemd/user/honyaku-engine.service.d && printf "[Service]\nEnvironment=HONYAKU_MODELS_TTL=20\n" > ~/.config/systemd/user/honyaku-engine.service.d/ttl.conf'
 $U systemctl --user daemon-reload; $U systemctl --user restart honyaku-engine; sleep 12; $U honyaku reset >/dev/null
 gpu() { $U nvidia-smi --query-compute-apps=used_memory --format=csv,noheader,nounits | awk '{s+=$1} END{print s+0}'; }
 base=$(gpu); $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null; loaded=$(gpu); sleep 45; idle=$(gpu)
 echo "      compute memory MiB: before $base, loaded $loaded, after 45 s idle $idle"
-check "models freed after idle" '[ $((loaded-idle)) -gt 1000 ]'
+# The engine returns cached memory after every page, so little is left for the idle unload to free; what matters
+# is that it holds little: about the CUDA context when idle, without a page's working memory after one.
+check "engine returns working memory after a page (${loaded} MiB)" '[ $loaded -lt 2500 ]'
+check "engine holds little GPU memory when idle (${idle} MiB)" '[ $idle -lt 1600 ]'
 $U rm -rf /home/tester/.config/systemd/user/honyaku-engine.service.d; $U systemctl --user daemon-reload; $U systemctl --user restart honyaku-engine; sleep 12
 
 echo "== T13 Hyprland accepts the bind syntax install.sh prints"

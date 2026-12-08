@@ -255,8 +255,18 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
     async def health(_: web.Request) -> web.Response:
         return web.Response(text="ok")
 
-    async def start_cleanup(_: web.Application) -> None:
-        asyncio.get_running_loop().create_task(translator._detector_cleanup_job())  # unloads idle models
+    async def release_unused() -> None:
+        """Models unloaded after idle stay reserved in PyTorch's cache until it is emptied: empty it between pages."""
+        while True:
+            await asyncio.sleep(10)
+            if not lock.locked():
+                torch.cuda.empty_cache()
+
+    async def start_cleanup(app: web.Application) -> None:
+        loop = asyncio.get_running_loop()
+        # Keep references: asyncio holds tasks only weakly, so unreferenced ones can be collected mid-flight.
+        app["tasks"] = [loop.create_task(translator._detector_cleanup_job()),  # unloads idle models
+                        loop.create_task(release_unused())]
 
     app = web.Application(client_max_size=256 * 1024 * 1024)
     app.add_routes([web.post("/translate", translate), web.get("/health", health)])
