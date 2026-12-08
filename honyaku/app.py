@@ -153,8 +153,10 @@ class Daemon:
                       if s.pending or s.windows}
             overall = ("translating" if "translating" in states.values() else "showing" if states else "idle")
             mons = ", ".join(f"{n}={st}" for n, st in sorted(states.items()))
+            local = self.session.local
+            lstate = ("off" if not local.enabled else f"blocked ({local.blocked})" if local.blocked else local.state)
             return (f"{overall}; context pages: {len(self.session.history.pages)}; cached: {len(self.cache)}"
-                    + (f"; {mons}" if mons else ""))
+                    f"; local model: {lstate}" + (f"; {mons}" if mons else ""))
         return "commands: toggle [monitor|window|region] | hide | reset | status"
 
     def hide(self, name: str | None = None) -> None:
@@ -194,8 +196,8 @@ class Daemon:
             result = self.cache.get(key)
         t1 = time.monotonic()
         if result is None:
-            if self.session.idle_seconds() > 60:
-                self.session.warm()  # start loading the model while the engine reads the screen
+            if not self.session.local.usable() and self.session.idle_seconds() > 60:
+                self.session.warm()  # start loading the server's model while the engine reads the screen
             self.session.image_url = self._vision_image(region)
             with self.session.lock:
                 self.session.sent = self.session.translated = 0

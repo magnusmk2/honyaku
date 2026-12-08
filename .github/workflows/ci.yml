@@ -34,7 +34,7 @@ jobs:
       - name: Unit tests
         run: |
           python3 -m pip install --quiet numpy opencv-python-headless pillow freetype-py
-          python3 -B -m unittest tests/test_core.py tests/test_layout.py
+          python3 -B -m unittest tests/test_core.py tests/test_local.py tests/test_layout.py
       - name: Lint
         run: |
           python3 -m pip install --quiet ruff==0.17.6

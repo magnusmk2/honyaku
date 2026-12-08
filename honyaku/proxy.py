@@ -10,7 +10,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import core
+from . import core, localllm
 
 log = logging.getLogger("honyaku.proxy")
 
@@ -27,6 +27,7 @@ class Session:
         self.translated = 0
         self.json_ok = True   # False once the model server refuses response_format json_schema
         self.lock = threading.Lock()
+        self.local = localllm.LocalModel(cfg.get("local", {}))
 
     def glossary(self) -> str:
         try:
@@ -125,24 +126,52 @@ class Session:
         return self._chat(messages)
 
     def _chat(self, messages: list[dict], max_tokens: int = 4096, response_format: dict | None = None) -> str:
+        """Ask the local model when it is ready and no game is running, otherwise (or if it fails) the server."""
+        if self.local.usable():
+            msgs = messages if self.local.cfg.get("mmproj") else _without_images(messages)
+            try:
+                return self._post(self.local.url, "honyaku-local", "", msgs, max_tokens, response_format)
+            except urllib.error.HTTPError as e:
+                if e.code in (400, 422, 501) and response_format:
+                    raise  # a format refusal: let _answer fall back to numbered lines
+                self.local.failed(e)
+            except OSError as e:
+                self.local.failed(e)
         llm = self.cfg["llm"]
         if not llm.get("model"):
             raise RuntimeError("no model set: put [llm] url and model in ~/.config/honyaku/config.toml")
+        return self._post(llm["url"], llm["model"], llm.get("api_key", ""), messages, max_tokens, response_format)
+
+    def _post(self, url: str, model: str, api_key: str, messages: list[dict], max_tokens: int,
+              response_format: dict | None) -> str:
+        llm = self.cfg["llm"]
         body = {
-            "model": llm["model"], "messages": messages, "temperature": float(llm["temperature"]),
+            "model": model, "messages": messages, "temperature": float(llm["temperature"]),
             "max_tokens": max_tokens, "stream": False,
             "chat_template_kwargs": {"enable_thinking": False},  # thinking models: answer directly
         }
         if response_format:
             body["response_format"] = response_format
         headers = {"Content-Type": "application/json"}
-        if llm.get("api_key"):
-            headers["Authorization"] = "Bearer " + llm["api_key"]
-        req = urllib.request.Request(llm["url"].rstrip("/") + "/chat/completions",
+        if api_key:
+            headers["Authorization"] = "Bearer " + api_key
+        req = urllib.request.Request(url.rstrip("/") + "/chat/completions",
                                      json.dumps(body).encode(), headers)
         with urllib.request.urlopen(req, timeout=float(llm["timeout"])) as r:
             data = json.load(r)
         return data["choices"][0]["message"].get("content") or ""
+
+
+def _without_images(messages: list[dict]) -> list[dict]:
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list):
+            c = "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            c = c.replace("The attached image is the current page, for context: speakers, expressions, situation.\n\n",
+                          "")
+        out.append({**m, "content": c})
+    return out
 
 
 def serve(session: Session, port: int) -> ThreadingHTTPServer:
