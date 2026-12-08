@@ -67,6 +67,8 @@ class Session:
 
     def _chat(self, messages: list[dict]) -> str:
         llm = self.cfg["llm"]
+        if not llm.get("model"):
+            raise RuntimeError("no model set: put [llm] url and model in ~/.config/honyaku/config.toml")
         body = {
             "model": llm["model"], "messages": messages, "temperature": float(llm["temperature"]),
             "max_tokens": 4096, "stream": False,

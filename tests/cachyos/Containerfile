@@ -1,0 +1,7 @@
+# Clean install of honyaku on CachyOS, exactly as a user would: install.sh from a git archive of the repo.
+FROM localhost/honyaku-cachyos-base:latest
+COPY honyaku.tar /tmp/honyaku.tar
+USER tester
+RUN mkdir -p /home/tester/.local/src/honyaku && tar -C /home/tester/.local/src/honyaku -xf /tmp/honyaku.tar \
+ && /home/tester/.local/src/honyaku/install.sh 2>&1 | tee /home/tester/install.log
+USER root

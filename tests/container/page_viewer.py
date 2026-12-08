@@ -1,7 +1,7 @@
 """Shows /page.png in a plain window: the 'manga page' honyaku translates in the test desktop."""
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, Gtk
+from gi.repository import Gio, Gtk  # noqa: E402
 app = Gtk.Application(application_id="test.page", flags=Gio.ApplicationFlags.NON_UNIQUE)
 def activate(a):
     w = Gtk.Window(application=a)

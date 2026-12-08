@@ -1,0 +1,12 @@
+# honyaku settings: copy to ~/.config/honyaku/config.toml. Defaults are in honyaku/config.py.
+[llm]
+# The model that translates.
+url = "http://127.0.0.1:8080/v1"   # any OpenAI-compatible server (llama.cpp, llama-swap, Ollama /v1, LM Studio)
+model = ""             # model name as the server knows it; a vision model lets it see the page
+vision = true          # send the page image so the model can see speakers and tone
+temperature = 0.3
+
+[translation]
+honorifics = "keep"    # keep (-san, senpai ...) or drop (localize them)
+context_pages = 3      # previous pages given to the model as context
+reset_after_minutes = 30

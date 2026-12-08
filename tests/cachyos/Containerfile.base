@@ -1,0 +1,14 @@
+# Clean CachyOS desktop for testing honyaku: real Hyprland, NVIDIA userspace matching the host driver,
+# systemd with a user manager. Host GPU device nodes are passed in at run time (never the KMS card node).
+FROM docker.io/cachyos/cachyos:latest
+ARG NVIDIA_VERSION
+RUN pacman -Syu --noconfirm --needed hyprland "nvidia-utils=${NVIDIA_VERSION}" egl-gbm egl-wayland mesa \
+      grim slurp wtype gtk4 gtk4-layer-shell python-gobject python-pywayland wlr-protocols \
+      sway wayland-utils uv git base-devel libnotify noto-fonts noto-fonts-cjk imagemagick jq dbus systemd \
+ && pacman -Rdd --noconfirm dbus-broker-units && pacman -S --noconfirm dbus-daemon-units && pacman -Scc --noconfirm
+RUN systemctl mask systemd-firstboot.service systemd-homed.service systemd-resolved.service \
+ && useradd -m -u 1000 tester && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/tester \
+ && mkdir -p /opt/vp && python -m pywayland.scanner -i /usr/share/wayland/wayland.xml \
+      /usr/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml -o /opt/vp/protocols && touch /opt/vp/protocols/__init__.py
+STOPSIGNAL SIGRTMIN+3
+CMD ["/usr/lib/systemd/systemd"]

@@ -1,0 +1,77 @@
+#!/bin/sh
+# Install or update honyaku for the current user. Safe to run again. Never uses sudo.
+#   HONYAKU_ENGINE_DIR   engine checkout (default ~/.local/src/manga-image-translator)
+#   HONYAKU_TORCH_INDEX  PyTorch wheel index (default CUDA 13.0; use .../whl/cpu without an NVIDIA GPU)
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+ENGINE=${HONYAKU_ENGINE_DIR:-$HOME/.local/src/manga-image-translator}
+ENGINE_REPO=https://github.com/zyddnys/manga-image-translator
+ENGINE_COMMIT=89d7a8ead7fc6f9b21236a6c51d3854ccfe0acbf   # tested 2026-12-08
+TORCH_INDEX=${HONYAKU_TORCH_INDEX:-https://download.pytorch.org/whl/cu130}
+UNITS=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/honyaku
+say() { printf '==> %s\n' "$*"; }
+
+# 1. System packages (CachyOS / Arch repositories)
+missing=""
+for c in python3 uv git gcc grim slurp hyprctl notify-send; do
+    command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+done
+python3 -c 'import gi; gi.require_version("Gtk4LayerShell", "1.0"); gi.require_version("Gtk", "4.0")' 2>/dev/null \
+    || missing="$missing gtk4-layer-shell/python-gobject"
+if [ -n "$missing" ]; then
+    echo "Missing:$missing" >&2
+    echo "Install with: sudo pacman -S --needed uv git base-devel grim slurp libnotify gtk4 gtk4-layer-shell python-gobject" >&2
+    exit 1
+fi
+
+# 2. Engine checkout at the tested commit
+if [ ! -d "$ENGINE/.git" ]; then
+    say "cloning engine into $ENGINE"
+    mkdir -p "$(dirname "$ENGINE")"
+    git clone -q "$ENGINE_REPO" "$ENGINE"
+    git -C "$ENGINE" checkout -q "$ENGINE_COMMIT"
+elif [ "$(git -C "$ENGINE" rev-parse HEAD)" != "$ENGINE_COMMIT" ]; then
+    say "note: $ENGINE is at $(git -C "$ENGINE" rev-parse --short HEAD), tested with ${ENGINE_COMMIT%"${ENGINE_COMMIT#???????}"}; left as is"
+fi
+
+# 3. Engine Python environment
+if [ ! -x "$ENGINE/.venv/bin/python" ]; then
+    say "creating engine venv (Python 3.13)"
+    uv venv -q -p 3.13 "$ENGINE/.venv"
+fi
+say "installing PyTorch from $TORCH_INDEX"
+uv pip install -q -p "$ENGINE/.venv" torch==2.14.1 torchvision==0.29.1 --index-url "$TORCH_INDEX"
+say "installing engine requirements"
+req=$(mktemp)
+# Upstream's extra index lacks the pinned rusty-manga-image-translator; PyPI has it (same author).
+grep -v 'extra-index-url' "$ENGINE/requirements.txt" > "$req"
+uv pip install -q -p "$ENGINE/.venv" -r "$req"
+rm -f "$req"
+
+# 4. Services, command, settings
+mkdir -p "$UNITS" "$HOME/.local/bin" "$CONF"
+for u in honyaku honyaku-engine; do
+    rm -f "$UNITS/$u.service"   # may be an old symlink into the repo
+    sed "s|@HONYAKU_DIR@|$HERE|g; s|@ENGINE_DIR@|$ENGINE|g" "$HERE/systemd/$u.service.in" > "$UNITS/$u.service"
+done
+ln -sf "$HERE/bin/honyaku" "$HOME/.local/bin/honyaku"
+[ -e "$CONF/config.toml" ] || { cp "$HERE/config.example.toml" "$CONF/config.toml"; say "wrote $CONF/config.toml: set [llm] url and model"; }
+[ -e "$CONF/glossary.txt" ] || cp "$HERE/glossary.example.txt" "$CONF/glossary.txt"
+
+if systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user daemon-reload
+    systemctl --user enable -q honyaku honyaku-engine
+    systemctl --user restart honyaku-engine honyaku
+    say "services enabled and (re)started"
+else
+    say "no systemd user manager: start later with  systemctl --user enable --now honyaku honyaku-engine"
+fi
+
+cat <<'EOF'
+==> done. Hyprland binds (Lua config), e.g. in binds.lua:
+hl.bind("SUPER + Y",         hl.dsp.exec_cmd("honyaku toggle window"), { description = "Translate the active window" })
+hl.bind("SUPER + SHIFT + Y", hl.dsp.exec_cmd("honyaku toggle region"), { description = "Translate a selected region" })
+   (hyprlang config: bind = SUPER, Y, exec, honyaku toggle window)
+The first translation downloads the engine's models (about 700 MB).
+EOF

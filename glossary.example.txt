@@ -1,0 +1,3 @@
+# Names and terms to translate consistently, one per line, e.g.
+# キャロット = Carrot
+# ペッパー = Pepper
