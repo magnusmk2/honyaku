@@ -45,14 +45,25 @@ The first translation downloads the engine's models (about 700 MB).
 
 ## Use
 
-```
-honyaku toggle [monitor|window|region]   # translate that screen/window/region, or hide it if shown
-honyaku hide                             # hide every overlay
-honyaku reset                            # new series: forget the previous pages and the cache
-honyaku status
-```
+- **Translate:** press `Super+Y` on the screen with the Japanese. A "翻訳中… Translating" pill appears in its corner,
+  then the English version of that screen replaces it (about 4 s; the first time after a break can take up to 20 s
+  while models load). `Super+Shift+Y` instead lets you drag a box around just the part you want.
+- **Hide:** click or scroll on the translation, or press `Super+Y` on that screen again. Typing and clicking on other
+  screens leave it alone, so you can keep a translation up while you work elsewhere, and translate several screens.
+- **Next page:** the overlay is a snapshot, so after turning the page press `Super+Y` again. Going back to a page you
+  have already translated shows it instantly.
+- **New series:** run `honyaku reset` so names and context from the previous one are not carried over.
+- **Names:** add names and terms to `~/.config/honyaku/glossary.txt`, one per line (`いつき = Itsuki`). They apply from
+  the next page.
+- Text that is not Japanese is left exactly as it is. If a screen has no Japanese, nothing is shown and a
+  notification says so.
 
-Add names and terms to `~/.config/honyaku/glossary.txt`, one per line (`いつき = Itsuki`); it is read on every page.
+```
+honyaku toggle [monitor|window|region]   # what the keybinds run: translate it, or hide it if shown
+honyaku hide                             # hide every overlay
+honyaku reset                            # forget the previous pages and the cache
+honyaku status                           # what each monitor is doing
+```
 
 ## Configuration
 
@@ -70,8 +81,7 @@ Add names and terms to `~/.config/honyaku/glossary.txt`, one per line (`いつ�
 
 Engine settings that differ from manga-image-translator's defaults are in
 [`honyaku/engine-config.json`](honyaku/engine-config.json); for example `"ocr": {"ocr": "mocr"}` switches to
-manga-ocr. Logs: `journalctl --user -u honyaku -f` shows every line and its translation; `-u honyaku-engine` the
-engine.
+manga-ocr. That file is read on every translation; changes to `config.toml` need `systemctl --user restart honyaku`.
 
 ## How it works
 
@@ -86,6 +96,36 @@ engine.
 
 Measured on an RTX 5090 with the model on a separate server: 3.2 s (1440p) to 3.9 s (4K) per screen in the engine,
 of which about 1.7 s is the model writing the English.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| The keybind does nothing | Use the full path in the bind (`~/.local/bin/honyaku`): Hyprland may not have `~/.local/bin` on its `PATH`. `journalctl --user -u honyaku -f` logs a `command:` line for every press that arrives. |
+| "The engine is not running yet" | It takes a few seconds to start after login. Check `systemctl --user status honyaku-engine`. |
+| "no model set" or "Translation failed" with an HTTP error | Set `[llm] url` and `model` and check that the server answers: `curl <url>/models`. |
+| "The model gave no usable translation" | The model did not answer in the numbered format. Try another model or lower `temperature`. |
+| "No Japanese text found" | Nothing on that screen was read as Japanese. For very small text, zoom the page in or use `Super+Shift+Y` on it. |
+| Small text misread | Text is enlarged before reading when the capture is under `upscale_below` px tall. Zooming the page in helps most; adding names to the glossary helps the model correct them. |
+| The first translation is slow | The engine downloads (first time only) and loads its models, and the model server may be loading the model. Later pages are faster; models are freed after 15 idle minutes. |
+
+Logs: `journalctl --user -u honyaku -f` (commands, every line and its translation, timings) and
+`journalctl --user -u honyaku-engine -f` (the engine).
+
+## Update and uninstall
+
+Update: `git -C ~/.local/src/honyaku pull && ~/.local/src/honyaku/install.sh` (restarts the services; your config and
+glossary are kept).
+
+Uninstall:
+
+```sh
+systemctl --user disable --now honyaku honyaku-engine
+rm ~/.config/systemd/user/honyaku.service ~/.config/systemd/user/honyaku-engine.service ~/.local/bin/honyaku
+rm -rf ~/.local/src/honyaku ~/.local/src/manga-image-translator ~/.config/honyaku   # code, engine and models, settings
+```
+
+Then remove the two keybind lines from your Hyprland config.
 
 ## Tests
 
