@@ -95,17 +95,20 @@ check "status reports 3 context pages" '$U honyaku status | grep -q "context pag
 $U honyaku reset >/dev/null; check "reset clears context" '$U honyaku status | grep -q "context pages: 0; cached: 0"'
 
 echo "== T6 page without Japanese"
-page en_E06P02.jpg; shot en_orig "$G"; r0=$(reqs); $U honyaku toggle >/dev/null; wait_state showing 120; shot en_overlay "$G"; $U honyaku hide >/dev/null
+page en_E06P02.jpg; shot en_orig "$G"; r0=$(reqs); notes >/dev/null; $U honyaku toggle >/dev/null
+for _ in $(seq 240); do [ "$(st)" = idle ] && break; sleep 0.5; done; N=$(notes); shot en_after "$G"
 check "no model request for English text" '[ $(reqs) -eq $r0 ]'
-r=$(rmse "$OUT/en_orig.png" "$OUT/en_overlay.png"); check "English page left untouched (RMSE $r)" 'lt "$r" 0.003'
+check "no overlay for a page with nothing to translate" '[ "$(st)" = idle ] && echo "$N" | grep -q "No Japanese text found"'
+r=$(rmse "$OUT/en_orig.png" "$OUT/en_after.png"); check "screen unchanged (RMSE $r)" 'lt "$r" 0.0005'
 
 echo "== T7 model misbehaving"
 page ja_E06P02.jpg; $U honyaku reset >/dev/null
 mode drop; r0=$(reqs); $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null
 check "missing line: retried once" '[ $(( $(reqs)-r0 )) -eq 2 ]'
 check "retry sent without the image" '[ "$(lastreq | jq -r ".messages[1].content | type")" = string ]'
-$U honyaku reset >/dev/null; mode garbage; $U honyaku toggle >/dev/null
-check "garbage answer: page still shown" 'wait_state showing 120'
+$U honyaku reset >/dev/null; mode garbage; notes >/dev/null; $U honyaku toggle >/dev/null
+for _ in $(seq 240); do [ "$(st)" = idle ] && break; sleep 0.5; done
+check "garbage answer: nothing shown, user told the model failed" '[ "$(st)" = idle ] && notes | grep -q "no usable translation"'
 $U honyaku hide >/dev/null; $U honyaku reset >/dev/null; notes >/dev/null
 mode down; t0=$(date +%s); $U honyaku toggle >/dev/null
 for _ in $(seq 300); do [ "$(st)" = idle ] && break; sleep 1; done; N=$(notes)

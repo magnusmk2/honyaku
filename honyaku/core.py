@@ -39,7 +39,8 @@ rough, polite, childish, archaic, cute, sarcastic. Never translate word-for-word
 (if given), the previous pages and the surrounding lines.
 - Lines are separate text boxes in reading order. A sentence may run across several boxes: translate \
 each box so it reads naturally in sequence.
-- The text came from OCR and may contain small errors. Translate what was clearly intended.
+- The text came from OCR and may contain errors, often look-alike kanji (e.g. 閉/開, 案/薬). Use the page image
+  (if given) and the context to work out what was really written, and translate that.
 - Sound effects and onomatopoeia: a short English sound effect (e.g. "THUMP", "Rumble...").
 - {honorifics}
 - Keep "...", "!" and "?" where they carry tone. No notes or explanations.

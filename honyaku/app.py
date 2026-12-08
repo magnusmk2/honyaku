@@ -149,14 +149,23 @@ class Daemon:
             GLib.idle_add(self._show_pill, job, region, mon)
             key = hashlib.sha1(png).hexdigest()
             with self.cache_lock:
-                result = self.cache.get(key)
-            if result is None:
+                cached = self.cache.get(key)
+            if cached is None:
                 self.session.image_url = vision_data_url(region) if self.cfg["llm"].get("vision") else None
+                with self.session.lock:
+                    self.session.sent = self.session.translated = 0
                 result = engine.translate_image(png, self.cfg["engine"])
+                if self.session.sent and not self.session.translated:
+                    raise RuntimeError("The model gave no usable translation (see journalctl --user -u honyaku).")
+                cached = (result, self.session.translated)
                 with self.cache_lock:
-                    self.cache[key] = result
+                    self.cache[key] = cached
                     while len(self.cache) > int(self.cfg["overlay"]["cache_pages"]):
                         self.cache.popitem(last=False)
+            result, translated = cached
+            if not translated:  # nothing to show: leave the screen exactly as it is
+                GLib.idle_add(self._nothing, job)
+                return
             GLib.idle_add(self._show_result, job, region, mon, result)
         except Exception as e:
             log.exception("translation failed")
@@ -166,6 +175,12 @@ class Daemon:
     def _cancel(self, job: int) -> bool:
         if job == self.job:
             self.hide()
+        return False
+
+    def _nothing(self, job: int) -> bool:
+        if job == self.job:
+            self.hide()
+            notify("No Japanese text found", "Nothing here needed translating.")
         return False
 
     def _fail(self, job: int, msg: str) -> bool:

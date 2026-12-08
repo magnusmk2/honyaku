@@ -24,6 +24,8 @@ class Session:
         self.history = core.History(max_pages=int(t["context_pages"]))
         self.image_url: str | None = None
         self.last_used = 0.0
+        self.sent = 0         # Japanese lines sent / translated for the current capture (reset per capture)
+        self.translated = 0
         self.lock = threading.Lock()
 
     def glossary(self) -> str:
@@ -61,6 +63,8 @@ class Session:
         with self.lock:
             self.history.add(core.Page([lines[i] for i in ids], [got.get(i + 1, lines[i]) for i in ids]))
             self.last_used = time.time()
+            self.sent += len(ids)
+            self.translated += len(got)
         for i in ids:
             log.info("%s  =>  %s", lines[i], got.get(i + 1, "(untranslated)"))
         return core.assemble(lines, got)
