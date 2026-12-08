@@ -9,6 +9,9 @@ Wants=honyaku-engine.service
 Environment=PYTHONPATH=@HONYAKU_DIR@
 # gtk4-layer-shell must load before libwayland-client.
 Environment=LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so
+# The overlay needs neither portals nor accessibility. Without these, GTK waits on D-Bus services that
+# are not (yet) running: ~15 s at startup for xdg-desktop-portal, ~25 s per window for the a11y bus.
+Environment=GDK_DEBUG=no-portals GTK_A11Y=none
 ExecStart=/usr/bin/python3 -m honyaku
 Restart=on-failure
 RestartSec=3

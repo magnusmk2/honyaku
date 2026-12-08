@@ -1,0 +1,3 @@
+#!/bin/sh
+# Records notifications instead of showing them.
+printf '%s\n' "$*" >> /tmp/notifications

@@ -1,0 +1,49 @@
+#!/usr/bin/python3
+"""hyprctl stand-in backed by sway: same JSON shapes honyaku reads (monitors: physical size + scale)."""
+
+import json
+import subprocess
+import sys
+
+
+def sway(t):
+    return json.loads(subprocess.run(["swaymsg", "-t", t, "-r"], capture_output=True, text=True, check=True).stdout)
+
+
+what = sys.argv[1] if len(sys.argv) > 1 else ""
+if what == "monitors":
+    print(
+        json.dumps(
+            [
+                {
+                    "name": o["name"],
+                    "x": o["rect"]["x"],
+                    "y": o["rect"]["y"],
+                    "width": round(o["rect"]["width"] * o["scale"]),
+                    "height": round(o["rect"]["height"] * o["scale"]),
+                    "scale": o["scale"],
+                    "focused": o["focused"],
+                }
+                for o in sway("get_outputs")
+                if o["active"]
+            ]
+        )
+    )
+elif what == "activewindow":
+
+    def find(n):
+        if n.get("focused") and n.get("pid"):
+            return n
+        for c in n.get("nodes", []) + n.get("floating_nodes", []):
+            f = find(c)
+            if f:
+                return f
+
+    w = find(sway("get_tree"))
+    print(
+        json.dumps(
+            {"at": [w["rect"]["x"], w["rect"]["y"]], "size": [w["rect"]["width"], w["rect"]["height"]]} if w else {}
+        )
+    )
+else:
+    sys.exit("stub: unsupported " + what)

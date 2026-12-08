@@ -1,5 +1,6 @@
 #!/bin/sh
 # Install or update honyaku for the current user. Safe to run again. Never uses sudo.
+#   install.sh --print-binds   only print the Hyprland keybind lines
 #   HONYAKU_ENGINE_DIR   engine checkout (default ~/.local/src/manga-image-translator)
 #   HONYAKU_TORCH_INDEX  PyTorch wheel index (default CUDA 13.0; use .../whl/cpu without an NVIDIA GPU)
 set -eu
@@ -11,6 +12,14 @@ TORCH_INDEX=${HONYAKU_TORCH_INDEX:-https://download.pytorch.org/whl/cu130}
 UNITS=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 CONF=${XDG_CONFIG_HOME:-$HOME/.config}/honyaku
 say() { printf '==> %s\n' "$*"; }
+
+print_binds() {
+cat <<'EOF2'
+hl.bind("SUPER + Y",         hl.dsp.exec_cmd("honyaku toggle window"), { description = "Translate the active window" })
+hl.bind("SUPER + SHIFT + Y", hl.dsp.exec_cmd("honyaku toggle region"), { description = "Translate a selected region" })
+EOF2
+}
+if [ "${1:-}" = --print-binds ]; then print_binds; exit 0; fi
 
 # 1. System packages (CachyOS / Arch repositories)
 missing=""
@@ -68,10 +77,7 @@ else
     say "no systemd user manager: start later with  systemctl --user enable --now honyaku honyaku-engine"
 fi
 
-cat <<'EOF'
-==> done. Hyprland binds (Lua config), e.g. in binds.lua:
-hl.bind("SUPER + Y",         hl.dsp.exec_cmd("honyaku toggle window"), { description = "Translate the active window" })
-hl.bind("SUPER + SHIFT + Y", hl.dsp.exec_cmd("honyaku toggle region"), { description = "Translate a selected region" })
-   (hyprlang config: bind = SUPER, Y, exec, honyaku toggle window)
-The first translation downloads the engine's models (about 700 MB).
-EOF
+say "done. Hyprland binds (Lua config), e.g. in binds.lua:"
+print_binds
+echo "   (hyprlang config: bind = SUPER, Y, exec, honyaku toggle window)"
+echo "The first translation downloads the engine's models (about 700 MB)."
