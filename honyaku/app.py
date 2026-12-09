@@ -200,16 +200,18 @@ class Daemon:
                 self.session.warm()  # start loading the server's model while the engine reads the screen
             with self.session.lock:
                 self.session.sent = self.session.translated = 0
-            vision = int(self.cfg["llm"]["vision_size"]) if self.cfg["llm"].get("vision") else 0
+            llm = self.cfg["llm"]
+            vision = int(llm["vision_size"]) if llm.get("vision") else 0
+            find = int(llm["find_size"]) if vision and llm.get("find_missed") else 0
             try:
-                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision)
+                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision, find)
             except engine.GpuMemoryError:
                 if self.session.local.state == "stopped":
                     raise
                 self.session.local.stop("the engine needed the GPU memory")  # this page goes to the server
                 with self.session.lock:
                     self.session.sent = self.session.translated = 0
-                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision)
+                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision, find)
             if self.session.sent and not self.session.translated:
                 raise RuntimeError("The model gave no usable translation (see journalctl --user -u honyaku).")
             result = Result(rgb if regions and self.session.translated else None, w, h)

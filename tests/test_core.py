@@ -39,6 +39,13 @@ class Reply(unittest.TestCase):
         self.assertEqual(self.texts(got), {1: "Hey!", 2: "Pre-order period", 3: ""})  # empty: nothing to letter
         self.assertEqual((got[2].kind, got[2].src), ("plain", "予約期間"))
 
+    def test_parse_found_text(self):
+        got = core.parse_found('{"texts": [["管狐のモナカ", 30, 50, 130, 950], ["Sale", 0, 0, 10, 10],'
+                               ' ["ここ", 500, 500, 500, 600], ["特典", 400, 900, 550, 960]]}')
+        self.assertEqual(got, [("管狐のモナカ", 0.05, 0.03, 0.95, 0.13), ("特典", 0.9, 0.4, 0.96, 0.55)])
+        self.assertEqual(core.parse_found("not json"), [])
+        self.assertEqual(core.find_schema()["required"], ["texts"])
+
     def test_parse_lost_closing_bracket_and_hearts(self):
         text = "<|1|>I <3 you\n<|2|Next line\n<2|0|>odd"
         self.assertEqual(core.parse_reply(text)[1].text, "I <3 you")

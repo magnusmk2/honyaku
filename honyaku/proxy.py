@@ -98,6 +98,13 @@ class Session:
             log.info("%s  =>  %s", lines[i], f"{a.text}  [{a.kind}]" if a and a.text else "(untranslated)")
         return [got[i + 1] if i + 1 in got and got[i + 1].text else None for i in range(len(lines))]
 
+    def find(self, image: str) -> list:
+        """The page's text as the model reads it, with rough boxes (see core.FIND_PROMPT)."""
+        msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": image}},
+                                             {"type": "text", "text": core.FIND_PROMPT}]}]
+        fmt = {"type": "json_schema", "json_schema": {"name": "texts", "strict": True, "schema": core.find_schema()}}
+        return core.parse_found(self._chat(msgs, max_tokens=1500, response_format=fmt))
+
     def _translate_share(self, lines, share, page, history, glossary, rooms, image) -> dict[int, core.Answer]:
         want = {i + 1 for i in share}
         got: dict[int, core.Answer] = {}
@@ -202,11 +209,15 @@ def serve(session: Session, port: int) -> ThreadingHTTPServer:
             self.wfile.write(data)
 
         def do_POST(self):
-            if self.path.rstrip("/") != "/translate":
+            path = self.path.rstrip("/")
+            if path not in ("/translate", "/find"):
                 self._send(404, {"error": "not found"})
                 return
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                if path == "/find":
+                    self._send(200, {"texts": session.find(req["image"])})
+                    return
                 answers = session.translate([str(x) for x in req["lines"]], req.get("room"), req.get("image"))
             except Exception as e:
                 log.exception("translation failed")

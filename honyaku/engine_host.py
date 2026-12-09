@@ -26,7 +26,8 @@ from PIL import Image
 
 from manga_translator import Config, MangaTranslator
 from manga_translator.args import parser
-from manga_translator.utils import BASE_PATH
+from manga_translator.detection import dispatch as dispatch_detection
+from manga_translator.utils import BASE_PATH, Quadrilateral
 from manga_translator.ocr import model_48px
 from manga_translator.utils import sort as sort_module
 from manga_translator.utils.panel.kumikolib import Kumiko
@@ -106,6 +107,8 @@ class HonyakuTranslator(MangaTranslator):
              "plain": layout.Lettering(_system_font("Noto Sans:medium") or fallback, fallback)}
     input_height = 0
     vision = 0          # longest side of the page picture for the model (0: none), per request
+    find = 0            # longest side of the picture the model lists the page's text from (0: off), per request
+    _found = None       # that request, started with detection
     timings: dict[str, float] = {}
 
     def _scale(self, ctx) -> float:
@@ -124,10 +127,61 @@ class HonyakuTranslator(MangaTranslator):
             self.timings[name] = self.timings.get(name, 0.0) + time.monotonic() - t
 
     async def _run_detection(self, config, ctx):
-        return await self._timed("detect", super()._run_detection(config, ctx))
+        self._found = None
+        result = await self._timed("detect", super()._run_detection(config, ctx))
+        if self.find:  # while OCR runs, the model looks for text the detector did not find (see core.FIND_PROMPT)
+            self._found = asyncio.get_running_loop().run_in_executor(
+                None, _post_json, self.translator_url + "/find",
+                {"image": _picture(_grey_out(ctx.img_rgb, result[0]), self.find)})
+        return result
 
     async def _run_ocr(self, config, ctx):
-        return await self._timed("ocr", super()._run_ocr(config, ctx))
+        textlines = await self._timed("ocr", super()._run_ocr(config, ctx))
+        if self._found is not None:
+            found, self._found = self._found, None
+            try:
+                textlines = await self._timed("find", self._add_missed(config, ctx, textlines, found))
+            except Exception:
+                log.exception("finding missed text failed")
+        return textlines
+
+    async def _add_missed(self, config, ctx, textlines: list, pending) -> list:
+        """Detect again around the texts the model saw but OCR did not read, and read what that finds. The model's
+        boxes are rough, so each search area is generous; the detector then gives the exact outline to erase."""
+        gone = [tuple(t) for t in (await pending).get("texts", [])]
+        if not gone:
+            return textlines
+        h, w = ctx.img_rgb.shape[:2]
+        added = []
+        for text, fx0, fy0, fx1, fy1 in gone:
+            bw, bh = (fx1 - fx0) * w, (fy1 - fy0) * h
+            mx, my = bw * 0.5 + 0.05 * w, bh * 0.8 + 0.03 * h
+            x0, y0 = max(0, int(fx0 * w - mx)), max(0, int(fy0 * h - my))
+            x1, y1 = min(w, int(fx1 * w + mx)), min(h, int(fy1 * h + my))
+            if x1 - x0 < 16 or y1 - y0 < 16:
+                continue
+            crop = np.ascontiguousarray(ctx.img_rgb[y0:y1, x0:x1])
+            det = config.detector
+            lines, mask, _ = await dispatch_detection(
+                det.detector, crop, 1024, 0.3, 0.5, det.unclip_ratio, det.det_invert, det.det_gamma_correct,
+                det.det_rotate, det.det_auto_rotate, self.device, False)
+            if ctx.mask_raw is not None and mask is not None:
+                region = ctx.mask_raw[y0:y1, x0:x1]
+                if mask.shape[:2] != region.shape[:2]:
+                    mask = cv2.resize(mask, (region.shape[1], region.shape[0]), interpolation=cv2.INTER_NEAREST)
+                np.maximum(region, mask.astype(region.dtype), out=region)
+            added.extend(Quadrilateral(q.pts + np.array([x0, y0]), "", q.prob) for q in lines)
+            log.info("missed text %r: %d line(s) found around it", text, len(lines))
+        added = _new_lines(textlines, added)
+        if not added:
+            return textlines
+        kept = [t for t in textlines if not any(_inside(t, a) for a in added)]   # replaced by a fuller line
+        saved, ctx.textlines = ctx.textlines, added
+        try:
+            read = await super()._run_ocr(config, ctx)
+        finally:
+            ctx.textlines = saved
+        return kept + read
 
     async def _run_textline_merge(self, config, ctx):
         return await self._timed("merge", super()._run_textline_merge(config, ctx))
@@ -198,6 +252,44 @@ class HonyakuTranslator(MangaTranslator):
         return page
 
 
+def _grey_out(img_rgb: np.ndarray, textlines: list) -> np.ndarray:
+    """The page with every detected text line covered by a grey box, so the model reports only what is left."""
+    out = img_rgb.copy()
+    pad = max(4, img_rgb.shape[0] // 200)
+    for q in textlines:
+        x0, y0, x1, y1 = (int(v) for v in _box(q))
+        cv2.rectangle(out, (x0 - pad, y0 - pad), (x1 + pad, y1 + pad), (128, 128, 128), -1)
+    return out
+
+
+def _box(q) -> tuple[float, float, float, float]:
+    return q.pts[:, 0].min(), q.pts[:, 1].min(), q.pts[:, 0].max(), q.pts[:, 1].max()
+
+
+def _overlap(a, b) -> float:
+    """Area of a's box that b's box covers, as a fraction of a's."""
+    ax0, ay0, ax1, ay1 = _box(a)
+    bx0, by0, bx1, by1 = _box(b)
+    iw, ih = min(ax1, bx1) - max(ax0, bx0), min(ay1, by1) - max(ay0, by0)
+    area = max(1.0, (ax1 - ax0) * (ay1 - ay0))
+    return max(0.0, iw) * max(0.0, ih) / area
+
+
+def _inside(small, big) -> bool:
+    return _overlap(small, big) > 0.7 and _overlap(big, small) < 0.9
+
+
+def _new_lines(existing: list, added: list) -> list:
+    """Lines from the second look that are not already known: not mostly covered by an existing line or by an
+    earlier new one (search areas overlap)."""
+    out = []
+    for a in added:
+        if not any(_overlap(a, t) > 0.5 for t in existing if not _inside(t, a)) and not any(
+                _overlap(a, b) > 0.5 for b in out):
+            out.append(a)
+    return out
+
+
 def _restore_untranslated(original, mask, inpainted, regions, kept):
     """Texts that got no translation keep their original pixels: copy them back over the early inpainting."""
     dropped = [r for r in regions if r not in kept]
@@ -251,6 +343,7 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         async with lock:
             translator.input_height, translator.timings = image.height, {}
             translator.vision = int(request.headers.get("X-Vision", "0") or 0)
+            translator.find = int(request.headers.get("X-Find", "0") or 0)
             try:
                 ctx = await translator.translate(image, config)
             except torch.OutOfMemoryError:

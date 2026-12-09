@@ -10,8 +10,10 @@ check(){ if eval "$2"; then ok "$1"; else bad "$1  [$2]"; fi; }
 st()   { $U honyaku status 2>/dev/null | cut -d';' -f1; }
 wait_state() { local t=$((${2:-30}*4)); for _ in $(seq $t); do [ "$(st)" = "$1" ] && return 0; sleep 0.25; done; return 1; }
 # Translation requests only (warm-up pings ask for a single token).
-reqs() { $U sh -c 'jq -c "select(.max_tokens != 1)" /tmp/llm-requests.jsonl 2>/dev/null | wc -l'; }
-lastreq() { $U sh -c 'jq -c "select(.max_tokens != 1)" /tmp/llm-requests.jsonl | tail -n1'; }
+# Not the missed-text search either (its JSON schema is named "texts").
+reqs() { $U sh -c 'jq -c "select(.max_tokens != 1 and .response_format.json_schema.name != \"texts\")" /tmp/llm-requests.jsonl 2>/dev/null | wc -l'; }
+finds() { $U sh -c 'jq -c "select(.response_format.json_schema.name == \"texts\")" /tmp/llm-requests.jsonl 2>/dev/null | wc -l'; }
+lastreq() { $U sh -c 'jq -c "select(.max_tokens != 1 and .response_format.json_schema.name != \"texts\")" /tmp/llm-requests.jsonl | tail -n1'; }
 mode() { $U sh -c "echo $1 > /tmp/llm-mode"; }
 page() { $U sh -c "echo /samples/$1 > /tmp/page-path; pkill -USR1 -f viewer.py"; sleep 1; }
 shot() { $U grim ${2:+-g "$2"} /tmp/s.png && podman cp $C:/tmp/s.png "$OUT/$1.png"; }
@@ -47,6 +49,7 @@ $U honyaku toggle >/dev/null
 if wait_state showing 400; then ok "overlay shown after $(( $(date +%s)-t0 ))s (first run)"; else bad "no overlay: $(st); $(notes)"; fi
 shot overlay "$G"
 check "one model request" '[ $(( $(reqs)-r0 )) -eq 1 ]'
+check "missed-text search sent with the page" '[[ $(finds) -ge 1 ]]'
 check "cold start: model warm-up ping sent" '[ "$($U sh -c "jq -c \"select(.max_tokens == 1)\" /tmp/llm-requests.jsonl | wc -l")" -ge 1 ]'
 R=$(lastreq)
 check "request carries the page image" 'echo "$R" | jq -e ".messages[1].content[0].type == \"image_url\"" >/dev/null'

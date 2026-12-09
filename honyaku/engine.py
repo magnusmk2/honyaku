@@ -87,14 +87,15 @@ class GpuMemoryError(RuntimeError):
     """The engine ran out of GPU memory; freeing GPU memory and retrying can help."""
 
 
-def translate_image(image: bytes, engine: dict, vision: int = 0) -> tuple[bytes, int, int, int]:
+def translate_image(image: bytes, engine: dict, vision: int = 0, find: int = 0) -> tuple[bytes, int, int, int]:
     """Send a capture to honyaku's engine host. vision: longest side of the page picture the model gets (0: none).
+    find: longest side of the picture the model lists the page's text from, to catch missed lines (0: off).
     Returns raw RGB pixels, width, height and regions drawn."""
     base = json.loads(Path(engine["config"]).expanduser().read_text())
     cfg = core.engine_config(base, core.image_size(image)[1], int(engine.get("upscale_below", 0)))
     req = urllib.request.Request(engine["url"].rstrip("/") + "/translate", image,
                                  {"Content-Type": "application/octet-stream", "X-Config": json.dumps(cfg),
-                                  "X-Vision": str(vision)})
+                                  "X-Vision": str(vision), "X-Find": str(find)})
     try:
         with urllib.request.urlopen(req, timeout=float(engine["timeout"])) as r:
             return r.read(), int(r.headers["X-Width"]), int(r.headers["X-Height"]), int(r.headers["X-Regions"])

@@ -91,6 +91,8 @@ honyaku status                           # what each monitor is doing
 | `[llm] url`, `model`, `api_key` | | the model server |
 | `[llm] vision` | `true` | send a picture of the page with the text |
 | `[llm] vision_size` | `768` | longest side of that picture (made by the engine from the capture) |
+| `[llm] find_missed` | `true` | look for text the detector missed (decorative titles, rotated or curved text): the model is shown the page with the found text greyed out, and the detector searches again around anything it still sees. Needs `vision`; costs about 0.05 s when nothing is missing |
+| `[llm] find_size` | `1024` | longest side of the picture for that search |
 | `[llm] parallel` | `3` | busy pages are split into this many requests at once (needs a server with parallel slots; 1 = off) |
 | `[translation] honorifics` | `keep` | `keep` (-san, senpai) or `drop` (localize them) |
 | `[translation] context_pages` | `3` | previous pages given as context |
@@ -119,6 +121,9 @@ manga-ocr. That file is read on every translation; changes to `config.toml` need
    it) with the page picture, the previous pages and the glossary. For each line the model returns the first few
    characters of the Japanese (answers that land on the wrong line are caught and retried), the English, and the
    kind of text. Text that is not Japanese is left alone; if nothing was translated, nothing is shown.
+   While OCR runs, the model is also shown the page with every detected line greyed out and asked for any Japanese
+   text still visible; the detector searches again around what it reports, so stylised titles and rotated text
+   that the detector alone misses are translated too.
 4. The English is fitted into each space: the largest size at which it wraps inside the space's shape, sizes kept
    consistent across the page. Speech, thoughts and sound effects are lettered in a comic font; printed or interface
    text (notices, labels, dates, websites) and narration in a clean sans-serif (Noto Sans), with a fallback font for

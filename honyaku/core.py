@@ -166,6 +166,39 @@ def misaligned(lines: list[str], answers: dict[int, Answer]) -> list[int]:
     return bad
 
 
+FIND_PROMPT = ("The text already found in this image has been covered with grey boxes. List any Japanese text that is"
+               " still visible: titles, logos, decorative, rotated, curved or vertical text, text in speech bubbles, or"
+               " parts of text sticking out from a grey box. One entry per line of text, with the text and its box as"
+               " [ymin, xmin, ymax, xmax] scaled 0-1000. Ignore the grey boxes themselves."
+               ' Answer with compact JSON: {"texts": [[text, ymin, xmin, ymax, xmax], ...]}; {"texts": []} if none.')
+
+
+def find_schema() -> dict:
+    coord = {"type": "integer", "minimum": 0, "maximum": 1000}
+    item = {"type": "array", "minItems": 5, "maxItems": 5,
+            "prefixItems": [{"type": "string"}, coord, coord, coord, coord]}
+    return {"type": "object", "properties": {"texts": {"type": "array", "items": item}}, "required": ["texts"],
+            "additionalProperties": False}
+
+
+def parse_found(text: str) -> list[tuple[str, float, float, float, float]]:
+    """(text, x0, y0, x1, y1) with coordinates as fractions of the page, from the model's list of the page's text."""
+    try:
+        obj = json.loads(_THINK_RE.sub("", text or "").strip() or "{}")
+    except ValueError:
+        return []
+    out = []
+    for it in obj.get("texts", []) if isinstance(obj, dict) else []:
+        if isinstance(it, list) and len(it) == 5 and isinstance(it[0], str) and has_japanese(it[0]):
+            try:
+                y0, x0, y1, x1 = (min(1.0, max(0.0, float(v) / 1000)) for v in it[1:])
+            except (TypeError, ValueError):
+                continue
+            if x1 > x0 and y1 > y0:
+                out.append((it[0], x0, y0, x1, y1))
+    return out
+
+
 def parse_reply(text: str) -> dict[int, Answer]:
     """Map of 1-based line number to answer, from a JSON object or from <|n|> lines."""
     text = _THINK_RE.sub("", text or "")

@@ -14,6 +14,8 @@ DEFAULTS = {
         "model": "",
         "api_key": "",
         "vision": True,          # send the page image so the model sees speakers and tone
+        "find_missed": True,     # also ask the model to list the page's text, to catch lines the detector missed
+        "find_size": 1024,       # longest side of the picture for that (its boxes are coarser at 768)
         "vision_size": 768,      # longest side of that image; larger costs prompt time (1280 px: +0.7 s)
         "temperature": 0.3,
         "parallel": 3,           # busy pages are split into up to this many requests at once; 1 = never
