@@ -44,6 +44,10 @@ class Reply(unittest.TestCase):
                                ' ["ここ", 500, 500, 500, 600], ["特典", 400, 900, 550, 960]]}')
         self.assertEqual(got, [("管狐のモナカ", 0.05, 0.03, 0.95, 0.13), ("特典", 0.9, 0.4, 0.96, 0.55)])
         self.assertEqual(core.parse_found("not json"), [])
+        cut = '{"texts": [["特典", 400, 900, 550, 960], ["特典", 400, 900, 550, 960], ["パチ", 10, 10, 20, 2'
+        self.assertEqual(core.parse_found(cut), [("特典", 0.9, 0.4, 0.96, 0.55)])  # cut off, repeated
+        loop = '{"texts": [' + ", ".join(f'["メェー", {i}, 10, {i + 5}, 20]' for i in range(10, 70, 10)) + "]}"
+        self.assertEqual(len(core.parse_found(loop)), 2)
         self.assertEqual(core.find_schema()["required"], ["texts"])
 
     def test_parse_lost_closing_bracket_and_hearts(self):

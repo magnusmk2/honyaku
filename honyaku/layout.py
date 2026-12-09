@@ -373,7 +373,12 @@ def fit(sp: Space, text: str, font: Lettering, s_max: int, s_min: int) -> Layout
             if lay:
                 return lay
         size -= max(1, int(size * 0.05))
-    # Does not fit even at the smallest size: break over-long words and letter it centred at that size.
+    # Smaller than the usual minimum, rather than break a word ("Read-y?" in a bubble of huge hand-drawn text).
+    for size in range(s_min - 1, max(8, int(s_min * 0.6)) - 1, -max(1, s_min // 20)):
+        lay = _try(sp, words, font, size, LEADINGS[-1], cx, cy)
+        if lay:
+            return lay
+    # Does not fit even then: break over-long words and letter it centred at the minimum size.
     cols = np.flatnonzero(sp.mask.any(axis=0))
     width = max(1.0, ((cols[-1] - cols[0] + 1) if len(cols) else sp.mask.shape[1]) * FILL)
     broken = [p for w in text.split() for p in _split_word(w, lambda t: font.width(t, s_min), width)]

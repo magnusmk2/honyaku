@@ -103,7 +103,9 @@ class Session:
         msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": image}},
                                              {"type": "text", "text": core.FIND_PROMPT}]}]
         fmt = {"type": "json_schema", "json_schema": {"name": "texts", "strict": True, "schema": core.find_schema()}}
-        return core.parse_found(self._chat(msgs, max_tokens=1500, response_format=fmt))
+        # Short and greedy: the answer is usually empty or a few entries (10-150 tokens), and sampling sometimes
+        # sent the model round a repeating list until the token limit (5.6 s, and OCR slowed beside it).
+        return core.parse_found(self._chat(msgs, max_tokens=320, response_format=fmt, temperature=0.0))
 
     def _translate_share(self, lines, share, page, history, glossary, rooms, image,
                          bubbles=None) -> dict[int, core.Answer]:
@@ -146,12 +148,13 @@ class Session:
                 messages = [{**messages[0], "content": text}, *messages[1:]]
         return self._chat(messages)
 
-    def _chat(self, messages: list[dict], max_tokens: int = 4096, response_format: dict | None = None) -> str:
+    def _chat(self, messages: list[dict], max_tokens: int = 4096, response_format: dict | None = None,
+              temperature: float | None = None) -> str:
         """Ask the local model when it is ready and no game is running, otherwise (or if it fails) the server."""
         if self.local.usable():
             msgs = messages if self.local.cfg.get("mmproj") else _without_images(messages)
             try:
-                return self._post(self.local.url, "honyaku-local", "", msgs, max_tokens, response_format)
+                return self._post(self.local.url, "honyaku-local", "", msgs, max_tokens, response_format, temperature)
             except urllib.error.HTTPError as e:
                 if e.code in (400, 422, 501) and response_format:
                     raise  # a format refusal: let _answer fall back to numbered lines
@@ -161,13 +164,15 @@ class Session:
         llm = self.cfg["llm"]
         if not llm.get("model"):
             raise RuntimeError("no model set: put [llm] url and model in ~/.config/honyaku/config.toml")
-        return self._post(llm["url"], llm["model"], llm.get("api_key", ""), messages, max_tokens, response_format)
+        return self._post(llm["url"], llm["model"], llm.get("api_key", ""), messages, max_tokens, response_format,
+                          temperature)
 
     def _post(self, url: str, model: str, api_key: str, messages: list[dict], max_tokens: int,
-              response_format: dict | None) -> str:
+              response_format: dict | None, temperature: float | None = None) -> str:
         llm = self.cfg["llm"]
         body = {
-            "model": model, "messages": messages, "temperature": float(llm["temperature"]),
+            "model": model, "messages": messages,
+            "temperature": float(llm["temperature"]) if temperature is None else temperature,
             "max_tokens": max_tokens, "stream": False,
             "chat_template_kwargs": {"enable_thinking": False},  # thinking models: answer directly
         }

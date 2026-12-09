@@ -37,7 +37,9 @@ travel between bubbles of different speakers.
 - Leave out marks that only label a speaker or a bullet at the start of a line (such as ○ ● ◆ ・).
 - The text came from OCR and may contain errors, often look-alike kanji (e.g. 閉/開, 案/薬). Use the page image
   (if given) and the context to work out what was really written, and translate that.
-- Sound effects and onomatopoeia: a short English sound effect (e.g. "THUMP", "Rumble...").
+- Sound effects: words that imitate a sound (giongo) become a short English sound effect ("THUMP", \
+"Rumble..."); words that depict a state or mood (gitaigo: ゴゴゴ a looming threat, シーン silence, ドキドキ a racing \
+heart, キラキラ sparkle) become a short descriptive word ("MENACE", "Silence...", "Ba-dump", "Sparkle").
 - {honorifics}
 - Keep "...", "!" and "?" where they carry tone. No notes or explanations.
 - Lettering space is limited. Where a line's room is given (in characters), keep within it: choose a shorter
@@ -45,7 +47,8 @@ travel between bubbles of different speakers.
 {glossary}
 {answer}"""
 
-IMAGE_NOTE = "The attached image is the current page, for context: speakers, expressions, situation."
+IMAGE_NOTE = ("The attached image is the current page, for context: speakers, expressions, situation. Each line's"
+              " number is marked in red at its text.")
 ANSWER_JSON = """Answer with compact JSON on one line: an object that maps each line number to [src, translation, kind]:
   src: the first 4 characters of that Japanese line, copied exactly (so each answer stays on its own line);
   translation: the English;
@@ -184,21 +187,31 @@ FIND_PROMPT = ("The text already found in this image has been covered with grey 
 
 
 def find_schema() -> dict:
+    """Bounded: a repeated sound effect (パチパチパチ...) once sent the model round "パパパパ" until the token limit."""
     coord = {"type": "integer", "minimum": 0, "maximum": 1000}
     item = {"type": "array", "minItems": 5, "maxItems": 5,
-            "prefixItems": [{"type": "string"}, coord, coord, coord, coord]}
-    return {"type": "object", "properties": {"texts": {"type": "array", "items": item}}, "required": ["texts"],
-            "additionalProperties": False}
+            "prefixItems": [{"type": "string", "maxLength": 24}, coord, coord, coord, coord]}
+    return {"type": "object", "properties": {"texts": {"type": "array", "items": item, "maxItems": 12}},
+            "required": ["texts"], "additionalProperties": False}
+
+
+_FOUND_RE = re.compile(r'\["((?:[^"\\]|\\.)*)",\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\]')
 
 
 def parse_found(text: str) -> list[tuple[str, float, float, float, float]]:
     """(text, x0, y0, x1, y1) with coordinates as fractions of the page, from the model's list of the page's text."""
+    text = _THINK_RE.sub("", text or "").strip()
     try:
-        obj = json.loads(_THINK_RE.sub("", text or "").strip() or "{}")
-    except ValueError:
-        return []
-    out = []
-    for it in obj.get("texts", []) if isinstance(obj, dict) else []:
+        obj = json.loads(text or "{}")
+        items = obj.get("texts", []) if isinstance(obj, dict) else []
+    except ValueError:  # cut off at the token limit: keep the complete entries
+        items = [[m[0], *m[1:]] for m in _FOUND_RE.findall(text)]
+    out, seen = [], {}
+    for it in dict.fromkeys(map(tuple, (i for i in items if isinstance(i, list)))):  # repeats dropped
+        it = list(it)
+        seen[it[0]] = seen.get(it[0], 0) + 1
+        if seen[it[0]] > 2:   # the same text all over the page: the model is looping, not reading
+            continue
         if isinstance(it, list) and len(it) == 5 and isinstance(it[0], str) and has_japanese(it[0]):
             try:
                 y0, x0, y1, x1 = (min(1.0, max(0.0, float(v) / 1000)) for v in it[1:])

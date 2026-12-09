@@ -44,7 +44,8 @@ Then:
    `bind = SUPER, Y, exec, ~/.local/bin/honyaku toggle monitor`. Use the full path: Hyprland may start commands
    with a `PATH` that does not include `~/.local/bin`.
 
-The first translation downloads the engine's models (about 700 MB).
+The first translation downloads the engine's models (about 700 MB); `install.sh` also fetches the bubble detector
+(170 MB; `HONYAKU_NO_BUBBLES=1` skips it, and the engine works without it).
 
 **Local model (optional):** `sudo pacman -S --needed llama-cpp ggml-cuda`, then `install.sh --local` downloads
 Gemma 4 26B-A4B uncensored, Q5_K_M with its image encoder (about 21 GB), and enables `[local]` in the config. Chosen by benchmark
@@ -91,7 +92,7 @@ honyaku status                           # what each monitor is doing
 | `[llm] url`, `model`, `api_key` | | the model server |
 | `[llm] vision` | `true` | send a picture of the page with the text |
 | `[llm] vision_size` | `768` | longest side of that picture (made by the engine from the capture) |
-| `[llm] find_missed` | `true` | look for text the detector missed (decorative titles, rotated or curved text): the model is shown the page with the found text greyed out, and the detector searches again around anything it still sees. Needs `vision`; costs about 0.05 s when nothing is missing |
+| `[llm] find_missed` | `true` | look for text the detectors missed outside bubbles (decorative titles, rotated or curved text): the model is shown the page with the found text greyed out, and the detector searches again around anything it still sees. Needs `vision`. Runs only when the bubble detector sees unread text outside bubbles (always, without it); nothing when nothing is missing |
 | `[llm] find_size` | `1024` | longest side of the picture for that search |
 | `[llm] parallel` | `3` | busy pages are split into this many requests at once (needs a server with parallel slots; 1 = off) |
 | `[translation] honorifics` | `keep` | `keep` (-san, senpai) or `drop` (localize them) |
@@ -113,17 +114,22 @@ manga-ocr. That file is read on every translation; changes to `config.toml` need
 1. The daemon (`honyaku.service`, GTK 4 + gtk4-layer-shell) captures the screen with `grim`.
 2. The engine host (`honyaku-engine.service`, [`honyaku/engine_host.py`](honyaku/engine_host.py)) runs
    manga-image-translator in one process on the GPU: text detection, OCR (vertical Japanese too) and LaMa
-   inpainting. It replaces upstream's server + worker pair, which cost about 2 s per 4K screen.
+   inpainting. It replaces upstream's server + worker pair, which cost about 2 s per 4K screen. A second detector,
+   [comic-text-and-bubble-detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) (RT-DETR-v2,
+   Apache-2.0, about 30 ms), finds speech bubbles and the text in them: bubble text the first detector missed is
+   searched for again and read (hand-drawn lettering it cannot outline is taken from the box's ink).
 3. Before translating, it finds the space each text may be lettered in ([`honyaku/layout.py`](honyaku/layout.py)):
    its bubble or caption box, or modest room over open art. Texts split from one block share a space, and spaces
    never overlap. It sends the lines and the room each has (in characters) to honyaku's translator
    (`127.0.0.1:5010`, in the daemon), which asks the model for JSON (grammar-constrained where the server supports
-   it) with the page picture, the previous pages and the glossary. For each line the model returns the first few
+   it) with the page picture, the previous pages and the glossary. The picture has each line's number marked at
+   its text, and the request says which lines share a bubble, so the model can tell speakers apart and keep each
+   bubble's meaning in that bubble (after Lippmann et al., COLING 2025). For each line the model returns the first few
    characters of the Japanese (answers that land on the wrong line are caught and retried), the English, and the
    kind of text. Text that is not Japanese is left alone; if nothing was translated, nothing is shown.
-   While OCR runs, the model is also shown the page with every detected line greyed out and asked for any Japanese
-   text still visible; the detector searches again around what it reports, so stylised titles and rotated text
-   that the detector alone misses are translated too.
+   Where the bubble detector sees text outside bubbles that nothing read, the model is shown the page with every
+   line found so far greyed out and asked for any Japanese text still visible; the detector searches again around
+   what it reports (keeping only what OCR confirms), so stylised titles and rotated text are translated too.
 4. The English is fitted into each space: the largest size at which it wraps inside the space's shape, sizes kept
    consistent across the page. Speech, thoughts and sound effects are lettered in a comic font; printed or interface
    text (notices, labels, dates, websites) and narration in a clean sans-serif (Noto Sans), with a fallback font for

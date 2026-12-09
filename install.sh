@@ -5,6 +5,7 @@
 #                              about 21 GB download)
 #   HONYAKU_ENGINE_DIR   engine checkout (default ~/.local/src/manga-image-translator)
 #   HONYAKU_TORCH_INDEX  PyTorch wheel index (default CUDA 13.0; use .../whl/cpu without an NVIDIA GPU)
+#   HONYAKU_NO_BUBBLES=1 skip the bubble and text detector download (170 MB)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ENGINE=${HONYAKU_ENGINE_DIR:-$HOME/.local/src/manga-image-translator}
@@ -72,7 +73,19 @@ ln -sf "$HERE/bin/honyaku" "$HOME/.local/bin/honyaku"
 [ -e "$CONF/config.toml" ] || { cp "$HERE/config.example.toml" "$CONF/config.toml"; say "wrote $CONF/config.toml: set [llm] url and model"; }
 [ -e "$CONF/glossary.txt" ] || cp "$HERE/glossary.example.txt" "$CONF/glossary.txt"
 
-# 5. Optional: a local translation model (llama.cpp with CUDA + Gemma 4 26B-A4B), used when the GPU is free
+# 5. Bubble and text detector (ogkalu/comic-text-and-bubble-detector, Apache-2.0, 170 MB): finds bubble text the
+#    engine's detector misses and which lines share a bubble. Optional: the engine works without it.
+BUBBLES=$HOME/.local/share/honyaku/models/comic-text-and-bubble-detector
+if [ "${HONYAKU_NO_BUBBLES:-0}" != 1 ]; then
+    mkdir -p "$BUBBLES"
+    for f in config.json preprocessor_config.json model.safetensors; do
+        [ -s "$BUBBLES/$f" ] || { say "downloading bubble detector: $f"
+            curl -fL -C - --progress-bar -o "$BUBBLES/$f" \
+                "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/main/$f" || say "skipped: $f"; }
+    done
+fi
+
+# 6. Optional: a local translation model (llama.cpp with CUDA + Gemma 4 26B-A4B), used when the GPU is free
 if [ "$LOCAL" = 1 ]; then
     if ! command -v llama-server >/dev/null 2>&1 || ! pacman -Q ggml-cuda >/dev/null 2>&1; then
         echo "The local model needs llama.cpp with CUDA: sudo pacman -S --needed llama-cpp ggml-cuda" >&2

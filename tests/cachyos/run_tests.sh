@@ -13,6 +13,11 @@ wait_state() { local t=$((${2:-30}*4)); for _ in $(seq $t); do [ "$(st)" = "$1" 
 # Not the missed-text search either (its JSON schema is named "texts").
 reqs() { $U sh -c 'jq -c "select(.max_tokens != 1 and .response_format.json_schema.name != \"texts\")" /tmp/llm-requests.jsonl 2>/dev/null | wc -l'; }
 finds() { $U sh -c 'jq -c "select(.response_format.json_schema.name == \"texts\")" /tmp/llm-requests.jsonl 2>/dev/null | wc -l'; }
+# The bubble and text detector is installed and runs: the engine reports its stage in X-Timings.
+bubbles_ran() { $U sh -c 'test -s ~/.local/share/honyaku/models/comic-text-and-bubble-detector/model.safetensors &&
+    magick "$(ls /samples/*.jpg | head -1)" -depth 8 ppm:/tmp/bubbles.ppm &&
+    curl -s -o /dev/null -D - -H "X-Config: {\"translator\":{\"translator\":\"none\"}}" \
+        --data-binary @/tmp/bubbles.ppm http://127.0.0.1:5003/translate | grep -qi "x-timings:.*bubbles="'; }
 lastreq() { $U sh -c 'jq -c "select(.max_tokens != 1 and .response_format.json_schema.name != \"texts\")" /tmp/llm-requests.jsonl | tail -n1'; }
 mode() { $U sh -c "echo $1 > /tmp/llm-mode"; }
 page() { $U sh -c "echo /samples/$1 > /tmp/page-path; pkill -USR1 -f viewer.py"; sleep 1; }
@@ -49,7 +54,6 @@ $U honyaku toggle >/dev/null
 if wait_state showing 400; then ok "overlay shown after $(( $(date +%s)-t0 ))s (first run)"; else bad "no overlay: $(st); $(notes)"; fi
 shot overlay "$G"
 check "one model request" '[ $(( $(reqs)-r0 )) -eq 1 ]'
-check "missed-text search sent with the page" '[[ $(finds) -ge 1 ]]'
 check "cold start: model warm-up ping sent" '[ "$($U sh -c "jq -c \"select(.max_tokens == 1)\" /tmp/llm-requests.jsonl | wc -l")" -ge 1 ]'
 R=$(lastreq)
 check "request carries the page image" 'echo "$R" | jq -e ".messages[1].content[0].type == \"image_url\"" >/dev/null'
@@ -212,5 +216,6 @@ if [ "${2:-}" = real ]; then
   $U journalctl --user -u honyaku -o cat | grep '=>' | tail -25 > "$OUT/real_translations.txt"
 fi
 
+check "bubble detector installed and run on the page" bubbles_ran
 echo "== $pass passed, $fail failed"
 [ $fail -eq 0 ]

@@ -16,6 +16,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -88,6 +89,50 @@ def _panels(img_rgb: np.ndarray, rtl: bool = True) -> list:
     return [[round(v / k) for v in p] for p in panels]
 
 
+class _Bubbles:
+    """ogkalu/comic-text-and-bubble-detector (RT-DETR-v2, Apache-2.0, trained on about 11k manga, webtoon, manhua
+    and western comic pages): speech bubbles, text in bubbles and text outside them, in about 30 ms. It finds
+    bubble text that upstream's detector misses, and which lines share a bubble."""
+
+    path = os.environ.get("HONYAKU_BUBBLE_MODEL",
+                          os.path.expanduser("~/.local/share/honyaku/models/comic-text-and-bubble-detector"))
+    model = processor = None
+    lock = threading.Lock()   # loaded at start-up on a thread; the first page may ask at the same time
+
+    @classmethod
+    def load(cls, device: str) -> bool:
+        with cls.lock:
+            return cls._load(device)
+
+    @classmethod
+    def _load(cls, device: str) -> bool:
+        if cls.model is None and os.path.exists(os.path.join(cls.path, "model.safetensors")):
+            from transformers import RTDetrImageProcessor, RTDetrV2ForObjectDetection
+            cls.processor = RTDetrImageProcessor.from_pretrained(cls.path)
+            cls.model = RTDetrV2ForObjectDetection.from_pretrained(cls.path).to(device).eval()
+        return cls.model is not None
+
+    @classmethod
+    def detect(cls, img_rgb: np.ndarray, device: str) -> tuple[list, list]:
+        """(bubble boxes, [(label, box, score)] for text), boxes as (x0, y0, x1, y1); nothing if the model is
+        not installed."""
+        if not cls.load(device):
+            return [], []
+        image = Image.fromarray(img_rgb)
+        with torch.no_grad():
+            out = cls.model(**cls.processor(images=image, return_tensors="pt").to(device))
+        res = cls.processor.post_process_object_detection(out, target_sizes=[img_rgb.shape[:2]], threshold=0.4)[0]
+        bubbles, texts = [], []
+        for score, label, box in zip(res["scores"].tolist(), res["labels"].tolist(), res["boxes"].tolist(),
+                                     strict=True):
+            name = cls.model.config.id2label[label]
+            if name == "bubble":
+                bubbles.append(tuple(box))
+            else:
+                texts.append((name, tuple(box), score))
+        return bubbles, texts
+
+
 class _EarlyPanels:
     """Panel detection (for reading order) is CPU work that needs only the image, and upstream runs it after OCR:
     start it on a thread when detection is done instead, so it overlaps OCR on the GPU."""
@@ -143,7 +188,8 @@ class HonyakuTranslator(MangaTranslator):
     input_height = 0
     vision = 0          # longest side of the page picture for the model (0: none), per request
     find = 0            # longest side of the picture the model lists the page's text from (0: off), per request
-    _found = None       # that request, started with detection
+    _bubbles: list = []         # speech bubble boxes from _Bubbles, for this page
+    _bubble_texts: list = []    # its text boxes: (label, box, score)
     timings: dict[str, float] = {}
 
     def _scale(self, ctx) -> float:
@@ -162,39 +208,62 @@ class HonyakuTranslator(MangaTranslator):
             self.timings[name] = self.timings.get(name, 0.0) + time.monotonic() - t
 
     async def _run_detection(self, config, ctx):
-        self._found = None
         result = await self._timed("detect", super()._run_detection(config, ctx))
         if result[0] and not config.force_simple_sort:
             _EarlyPanels.start(ctx.img_rgb, config.render.rtl)
-        if self.find:  # while OCR runs, the model looks for text the detector did not find (see core.FIND_PROMPT)
-            self._found = asyncio.get_running_loop().run_in_executor(
-                None, _post_json, self.translator_url + "/find",
-                {"image": _picture(_grey_out(ctx.img_rgb, result[0]), self.find)})
+        try:
+            t = time.monotonic()
+            self._bubbles, self._bubble_texts = _Bubbles.detect(ctx.img_rgb, self.device)
+            self.timings["bubbles"] = time.monotonic() - t
+        except Exception:
+            log.exception("bubble detection failed")
+            self._bubbles, self._bubble_texts = [], []
         return result
 
     async def _run_ocr(self, config, ctx):
         textlines = await self._timed("ocr", super()._run_ocr(config, ctx))
-        if self._found is not None:
-            found, self._found = self._found, None
-            try:
-                textlines = await self._timed("find", self._add_missed(config, ctx, textlines, found))
-            except Exception:
-                log.exception("finding missed text failed")
+        found = None
+        centres = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in map(_box, textlines)]
+        loose = [b for label, b, _ in self._bubble_texts if label == "text_free"
+                 and not any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for cx, cy in centres)]
+        # The model looks for text the detectors did not find (see core.FIND_PROMPT) only where the bubble detector
+        # saw text outside bubbles that no line covers: titles, signs, drawn effects. After OCR, not beside it:
+        # sharing the GPU made OCR up to 4x slower. Without the bubble detector, always.
+        if self.find and (loose or not _Bubbles.model):
+            log.info("%d uncovered text area(s) outside bubbles: asking the model", len(loose))
+            found = asyncio.get_running_loop().run_in_executor(
+                None, _post_json, self.translator_url + "/find",
+                {"image": _picture(_grey_out(ctx.img_rgb, textlines), self.find)})
+        try:
+            textlines = await self._timed("find", self._add_missed(config, ctx, textlines, found))
+        except Exception:
+            log.exception("finding missed text failed")
         return textlines
 
     async def _add_missed(self, config, ctx, textlines: list, pending) -> list:
-        """Detect again around the texts the model saw but OCR did not read, and read what that finds. The model's
-        boxes are rough, so each search area is generous; the detector then gives the exact outline to erase."""
-        gone = [tuple(t) for t in (await pending).get("texts", [])]
-        if not gone:
-            return textlines
+        """Detect again around text that OCR did not read, and read what that finds: text boxes from the bubble
+        detector that no line covers (exact, so a small margin), and the texts the model saw (rough boxes, so a
+        generous one). The detector then gives the exact outline to erase."""
         h, w = ctx.img_rgb.shape[:2]
-        added = []
-        for text, fx0, fy0, fx1, fy1 in gone:
+        areas = []   # (what, x0, y0, x1, y1, margin x, margin y)
+        known = [_box(t) for t in textlines]
+        # Text in bubbles only: text outside them is mostly interface text on a screen (many lines, slow to read)
+        # and stylised art the detector cannot outline; the model's search covers what matters there.
+        centres = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in known]
+        for label, (bx0, by0, bx1, by1), _score in self._bubble_texts:
+            # Missed only if no line found so far is centred in it: its box spans a whole block, gaps included.
+            if label == "text_bubble" and not any(bx0 <= cx <= bx1 and by0 <= cy <= by1 for cx, cy in centres):
+                m = 0.15 * max(bx1 - bx0, by1 - by0) + 6
+                areas.append((label, bx0, by0, bx1, by1, m, m))
+        for text, fx0, fy0, fx1, fy1 in [tuple(t) for t in ((await pending) if pending else {}).get("texts", [])]:
             bw, bh = (fx1 - fx0) * w, (fy1 - fy0) * h
-            mx, my = bw * 0.5 + 0.05 * w, bh * 0.8 + 0.03 * h
-            x0, y0 = max(0, int(fx0 * w - mx)), max(0, int(fy0 * h - my))
-            x1, y1 = min(w, int(fx1 * w + mx)), min(h, int(fy1 * h + my))
+            areas.append((text, fx0 * w, fy0 * h, fx1 * w, fy1 * h, bw * 0.5 + 0.05 * w, bh * 0.8 + 0.03 * h))
+        if not areas:
+            return textlines
+        added = []
+        for text, ax0, ay0, ax1, ay1, mx, my in areas[:16]:
+            x0, y0 = max(0, int(ax0 - mx)), max(0, int(ay0 - my))
+            x1, y1 = min(w, int(ax1 + mx)), min(h, int(ay1 + my))
             if x1 - x0 < 16 or y1 - y0 < 16:
                 continue
             crop = np.ascontiguousarray(ctx.img_rgb[y0:y1, x0:x1])
@@ -207,7 +276,13 @@ class HonyakuTranslator(MangaTranslator):
                 if mask.shape[:2] != region.shape[:2]:
                     mask = cv2.resize(mask, (region.shape[1], region.shape[0]), interpolation=cv2.INTER_NEAREST)
                 np.maximum(region, mask.astype(region.dtype), out=region)
-            added.extend(Quadrilateral(q.pts + np.array([x0, y0]), "", q.prob) for q in lines)
+            if not lines and text == "text_bubble" and max(ax1 - ax0, ay1 - ay0) >= 1.8 * min(ax1 - ax0, ay1 - ay0):
+                lines = [_ink_line(ctx, (ax0, ay0, ax1, ay1))]   # hand-drawn text the detector cannot outline
+                x0 = y0 = 0
+            for q in lines:
+                line = Quadrilateral(q.pts + np.array([x0, y0]), "", q.prob)
+                line.honyaku_claim = "" if text in ("text_bubble", "text_free") else text
+                added.append(line)
             log.info("missed text %r: %d line(s) found around it", text, len(lines))
         added = _new_lines(textlines, added)
         if not added:
@@ -218,7 +293,10 @@ class HonyakuTranslator(MangaTranslator):
             read = await super()._run_ocr(config, ctx)
         finally:
             ctx.textlines = saved
-        return kept + read
+        # Lines found only because the model said there was text: keep them if OCR reads some of what it claimed
+        # (it also reports things that are not there, and the detector then outlines bits of the art).
+        claims = {id(a): a.honyaku_claim for a in added}
+        return kept + [t for t in read if not claims.get(id(t)) or set(t.text) & set(claims[id(t)])]
 
     async def _run_textline_merge(self, config, ctx):
         return await self._timed("merge", super()._run_textline_merge(config, ctx))
@@ -246,11 +324,11 @@ class HonyakuTranslator(MangaTranslator):
         # Start the translation first, then erase the text while the model writes: neither needs the other.
         self.timings["spaces"] = time.monotonic() - t
         t = time.monotonic()
-        picture = _picture(ctx.img_rgb, self.vision) if self.vision else None
+        picture = _picture(ctx.img_rgb, self.vision, boxes) if self.vision else None
         self.timings["picture"] = time.monotonic() - t
         request = asyncio.get_running_loop().run_in_executor(
             None, _post_json, self.translator_url + "/translate", {"lines": lines, "room": room, "image": picture,
-                                                          "bubbles": [g for g in layout.groups(spaces) if len(g) > 1]})
+                                                          "bubbles": _shared(spaces, boxes, self._bubbles)})
         cleaned = await self._timed("erase", self._erase_early(config, ctx))
         reply = await self._timed("wait_model", request)  # the model's time beyond erasing
         kept = []
@@ -262,6 +340,11 @@ class HonyakuTranslator(MangaTranslator):
             # an OCR line of noise): leave the original as it is.
             if any(c.isalnum() for c in r.translation) and r.translation != r.text.strip():
                 kept.append(r)
+        # A bubble is lettered as one: where the model put a bubble's whole sentence on one of its lines and left
+        # another empty, erase that line too rather than leave its Japanese showing.
+        lettered = {id(r.honyaku_space) for r in kept}
+        kept += [r for r in regions if r not in kept and id(r.honyaku_space) in lettered and not r.translation]
+        kept.sort(key=regions.index)
         if cleaned is not None:
             ctx.mask, self.early_inpainted = _restore_untranslated(ctx.img_rgb, *cleaned, regions, kept)
         return kept
@@ -310,7 +393,7 @@ def _grey_out(img_rgb: np.ndarray, textlines: list) -> np.ndarray:
 
 
 def _box(q) -> tuple[float, float, float, float]:
-    return q.pts[:, 0].min(), q.pts[:, 1].min(), q.pts[:, 0].max(), q.pts[:, 1].max()
+    return float(q.pts[:, 0].min()), float(q.pts[:, 1].min()), float(q.pts[:, 0].max()), float(q.pts[:, 1].max())
 
 
 def _overlap(a, b) -> float:
@@ -320,6 +403,40 @@ def _overlap(a, b) -> float:
     iw, ih = min(ax1, bx1) - max(ax0, bx0), min(ay1, by1) - max(ay0, by0)
     area = max(1.0, (ax1 - ax0) * (ay1 - ay0))
     return max(0.0, iw) * max(0.0, ih) / area
+
+
+def _shared(spaces: list, boxes: list, bubbles: list) -> list[list[int]]:
+    """Groups of texts in one bubble: sharing a layout space, or centred in the same detected bubble."""
+    parent = list(range(len(boxes)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    centres = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in boxes]
+    groups = layout.groups(spaces) + [[i for i, (cx, cy) in enumerate(centres)
+                                       if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]] for b in bubbles]
+    for g in groups:
+        for i in g[1:]:
+            parent[root(i)] = root(g[0])
+    out: dict[int, list[int]] = {}
+    for i in range(len(boxes)):
+        out.setdefault(root(i), []).append(i)
+    return [g for g in out.values() if len(g) > 1]
+
+
+def _ink_line(ctx, box) -> Quadrilateral:
+    """The bubble detector's text box as a text line, with its ink (pixels much darker than the bubble) added to the
+    text mask so inpainting erases the strokes. Only for text inside bubbles, whose background is plain."""
+    x0, y0, x1, y1 = (round(v) for v in box)
+    if ctx.mask_raw is not None:
+        crop = cv2.cvtColor(ctx.img_rgb[y0:y1, x0:x1], cv2.COLOR_RGB2GRAY)
+        ink = (crop < min(128, int(np.median(crop)) - 60)).astype(np.uint8) * 255
+        ink = cv2.dilate(ink, np.ones((3, 3), np.uint8))
+        region = ctx.mask_raw[y0:y1, x0:x1]
+        np.maximum(region, ink[:region.shape[0], :region.shape[1]].astype(region.dtype), out=region)
+    return Quadrilateral(np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]), "", 1.0)
 
 
 def _inside(small, big) -> bool:
@@ -358,12 +475,28 @@ def _restore_untranslated(original, mask, inpainted, regions, kept):
     return mask, inpainted
 
 
-def _picture(img_rgb: np.ndarray, longest: int) -> str:
+def _number(img: np.ndarray, boxes: list) -> np.ndarray:
+    """Mark each line's number at the top left of its text, as in the prompt's numbered lines, so the model can
+    tie lines to bubbles and speakers (the best variant in Lippmann et al., COLING 2025)."""
+    size = max(12, min(img.shape[:2]) // 40)
+    scale = size / 22
+    for n, (x0, y0, _x1, _y1) in enumerate(boxes, start=1):
+        label = str(n)
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+        x, y = max(0, int(x0) - tw // 2), max(th + 4, int(y0))
+        cv2.rectangle(img, (x - 2, y - th - 4), (x + tw + 2, y + 2), (200, 20, 20), -1)
+        cv2.putText(img, label, (x, y - 1), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 2, cv2.LINE_AA)
+    return img
+
+
+def _picture(img_rgb: np.ndarray, longest: int, numbered: list | None = None) -> str:
     """The page as a small JPEG data URL for the model (made here from the image already in memory: a second
     scaled capture with grim took 0.3 s on a 4K screen)."""
     h, w = img_rgb.shape[:2]
     k = min(1.0, longest / max(h, w))
     small = cv2.resize(img_rgb, (round(w * k), round(h * k)), interpolation=cv2.INTER_AREA) if k < 1 else img_rgb
+    if numbered:
+        small = _number(small if k < 1 else small.copy(), [[v * k for v in b] for b in numbered])
     _, jpg = cv2.imencode(".jpg", cv2.cvtColor(small, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
     return "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode()
 
@@ -427,7 +560,8 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         loop = asyncio.get_running_loop()
         # Keep references: asyncio holds tasks only weakly, so unreferenced ones can be collected mid-flight.
         app["tasks"] = [loop.create_task(translator._detector_cleanup_job()),  # unloads idle models
-                        loop.create_task(release_unused())]
+                        loop.create_task(release_unused()),
+                        loop.run_in_executor(None, _Bubbles.load, translator.device)]  # not on the first page
 
     app = web.Application(client_max_size=256 * 1024 * 1024)
     app.add_routes([web.post("/translate", translate), web.get("/health", health)])
