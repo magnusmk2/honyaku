@@ -105,15 +105,16 @@ elsewhere closes it.
 
 ### Browser extension (Chrome, Chromium)
 
-With it, *Translate the image here* sends the original image file (no screenshot) and puts the translation into
-the page itself, so it scrolls and resizes with the page; the same item on a translated image shows the original
-again. Everything stays on this machine: the extension talks only to honyaku (native messaging and
+With it, right-click an image and choose **Translate image with honyaku**, or use *Translate the image here* in
+honyaku's menu: the original image file (no screenshot) is translated and the translation put into the page itself,
+so it scrolls and resizes with the page. The same again on a translated image shows the original. Everything stays on this machine: the extension talks only to honyaku (native messaging and
 `127.0.0.1:5011`, with a token).
 
 1. Run `install.sh` (it registers the extension's native-messaging host with Chrome/Chromium).
 2. In Chrome open `chrome://extensions`, turn on *Developer mode*, click *Load unpacked* and pick
    `~/.local/src/honyaku/extension`.
-3. Reload open tabs (or hover the image once after the first try).
+3. Reload open tabs (or hover the image once after the first try). After updating honyaku, press the reload
+   button on the extension's card in `chrome://extensions`.
 
 ## Configuration
 

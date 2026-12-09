@@ -18,6 +18,32 @@ function connect() {
 }
 connect();
 
+// Right-click an image: "Translate image with honyaku" (again on a translated image: the original).
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.create({ id: "honyaku-image", title: "Translate image with honyaku", contexts: ["image"] });
+});
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== "honyaku-image" || !tab) return;
+  let hit = null;
+  try {
+    hit = await ask(tab, { cmd: "image-at-context", src: info.srcUrl });
+    if (!hit) throw new Error("no image there");
+    if (!port || !token) throw new Error("honyaku is not running");
+    await translate(tab, hit, true);
+  } catch (e) {
+    if (hit) await chrome.tabs.sendMessage(tab.id, { cmd: "badge", id: hit.id, text: "honyaku: " + (e.message || e), ms: 4000 });
+  }
+});
+
+async function ask(tab, msg) {
+  try {
+    return await chrome.tabs.sendMessage(tab.id, msg);
+  } catch {   // a tab opened before the extension: add its page script now
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+    throw new Error("move the pointer over the image once, then try again");
+  }
+}
+
 function send(msg) {
   if (port) port.postMessage(msg);
 }
@@ -38,14 +64,12 @@ async function onHost(msg) {
 async function grab() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab) throw new Error("no browser tab");
-  let hit;
-  try {
-    hit = await chrome.tabs.sendMessage(tab.id, { cmd: "image-at-pointer" });
-  } catch {   // a tab opened before the extension: add its page script now
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-    throw new Error("move the pointer over the image once, then try again");
-  }
+  const hit = await ask(tab, { cmd: "image-at-pointer" });
   if (!hit) throw new Error("no image under the pointer");
+  return translate(tab, hit, false);
+}
+
+async function translate(tab, hit, withBadge) {
   if (hit.shown) {   // already translated: back to the original
     await chrome.tabs.sendMessage(tab.id, { cmd: "original", id: hit.id });
     return "original";
@@ -60,13 +84,18 @@ async function grab() {
       condition: { requestDomains: [host], tabIds: [chrome.tabs.TAB_ID_NONE] },
     }],
   });
+  if (withBadge) await chrome.tabs.sendMessage(tab.id, { cmd: "badge", id: hit.id, text: "翻訳中…  Translating" });
   const original = await fetch(hit.src, { credentials: "include" });
   if (!original.ok) throw new Error(`could not fetch the image (HTTP ${original.status})`);
   const res = await fetch(endpoint + "/image", {
     method: "POST", body: await original.blob(),
     headers: { "X-Honyaku-Token": token, "X-Title": encodeURIComponent(tab.title || hit.title || "") },
   });
-  if (res.status === 204) return "no Japanese";
+  if (withBadge) await chrome.tabs.sendMessage(tab.id, { cmd: "badge", id: hit.id, text: "" });
+  if (res.status === 204) {
+    if (withBadge) await chrome.tabs.sendMessage(tab.id, { cmd: "badge", id: hit.id, text: "No Japanese text", ms: 3000 });
+    return "no Japanese";
+  }
   if (!res.ok) throw new Error(await res.text());
   const blob = await res.blob();
   const url = await new Promise((resolve) => {
