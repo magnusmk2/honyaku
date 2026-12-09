@@ -68,6 +68,16 @@ class Reply(unittest.TestCase):
         shifted = {1: core.Answer("Was I forcing", "speech", "私が良"), 2: core.Answer("Nothing", "speech", "この村")}
         self.assertEqual(core.misaligned(lines, shifted), [1, 2])
 
+    def test_order_within_a_bubble_is_not_a_shift(self):
+        lines = ["「魂」を賭けた", "ロシアンルーレット", "シよ？"]
+        got = {2: core.Answer("where we bet our souls", "speech", "賭けた")}
+        self.assertEqual(core.misaligned(lines, got), [2])
+        self.assertEqual(core.misaligned(lines, got, [[0, 1]]), [])
+
+    def test_bubbles_in_prompt(self):
+        msgs = core.build_messages(["あ", "い", "う"], [0, 1, 2], core.History(), bubbles=[[0, 1]])
+        self.assertIn("Lines sharing one bubble: 1+2", msgs[1]["content"])
+
     def test_readings_and_slips_are_not_shifts(self):
         lines = ["さあ皆さん盛大なる拍手で", "もう最高！", "私の魔法薬に、服に", "まず最初はコリアンダー"]
         got = {1: core.Answer("a", "speech", "さあみな"), 2: core.Answer("b", "speech", "もうさい"),

@@ -29,9 +29,11 @@ Rules:
 rough, polite, childish, archaic, cute, sarcastic. Never translate word-for-word.
 - Japanese drops subjects and objects. Work out who is speaking and who is meant from the page image \
 (if given), the previous pages and the surrounding lines.
-- Lines are separate text boxes in reading order. A sentence may run across several boxes: translate \
-each box so it reads naturally in sequence, but every translation carries its own line's meaning. Never move \
-content into another line or leave a line's meaning out.
+- Lines are separate text boxes in reading order. Lines listed as sharing a bubble are one speech: a sentence \
+may run across them, and translate them so they read naturally in sequence. Otherwise a sentence runs on only \
+into the same speaker's next bubble. Every line keeps its own meaning: never move words into another line or \
+leave a line's meaning out. A short line (a shouted name, "シよ？") is translated as itself, and words never \
+travel between bubbles of different speakers.
 - Leave out marks that only label a speaker or a bullet at the start of a line (such as ○ ● ◆ ・).
 - The text came from OCR and may contain errors, often look-alike kanji (e.g. 閉/開, 案/薬). Use the page image
   (if given) and the context to work out what was really written, and translate that.
@@ -95,9 +97,10 @@ class History:
 
 def build_messages(lines: list[str], ids: list[int], history: History, *, glossary: str = "",
                    honorifics: str = "keep", image_url: str | None = None, room: dict[str, int] | None = None,
-                   json_answer: bool = True, page: list[int] | None = None) -> list[dict]:
+                   json_answer: bool = True, page: list[int] | None = None,
+                   bubbles: list[list[int]] | None = None) -> list[dict]:
     """Chat messages for translating lines[i] for each i in ids (0-based). room: characters of lettering space
-    by source line."""
+    by source line. bubbles: groups of line indices that share one bubble or box."""
     gloss = f"\nGlossary (always use these renderings):\n{glossary.strip()}\n" if glossary.strip() else ""
     system = SYSTEM_PROMPT.format(honorifics=HONORIFICS.get(honorifics, HONORIFICS["keep"]), glossary=gloss,
                                   answer=ANSWER_JSON if json_answer else ANSWER_LINES)
@@ -110,6 +113,9 @@ def build_messages(lines: list[str], ids: list[int], history: History, *, glossa
     if page and set(page) != set(ids):  # a share of a busy page: show the whole page, translate only this share
         parts.append("All lines on this page (context only):\n" + "\n".join(f"<|{i + 1}|>{lines[i]}" for i in page))
     parts.append("Translate these lines from the current page:\n" + "\n".join(f"<|{i + 1}|>{lines[i]}" for i in ids))
+    shared = ["+".join(str(i + 1) for i in g if i in ids) for g in bubbles or [] if sum(i in ids for i in g) > 1]
+    if shared:
+        parts.append("Lines sharing one bubble: " + ", ".join(shared))
     sized = [f"{i + 1}: {room[lines[i]]}" for i in ids if room and lines[i] in room]
     if sized:
         parts.append("Room for each line, in characters (roughly): " + ", ".join(sized))
@@ -153,21 +159,25 @@ def _overlap(src: str, line: str) -> int:
     return sum(1 for ch in dict.fromkeys(_SKIP.sub("", src)) if ch in head)
 
 
-def misaligned(lines: list[str], answers: dict[int, Answer]) -> list[int]:
+def misaligned(lines: list[str], answers: dict[int, Answer], bubbles: list[list[int]] | None = None) -> list[int]:
     """Line numbers whose answer belongs to another line: its copied src shares nothing with its own line's start
     but clearly matches a different line. Models sometimes copy a reading (もうさい for 最高) or drop a character,
-    so an imperfect copy alone is not a shift."""
+    so an imperfect copy alone is not a shift; nor is one within a bubble (bubbles: groups of 0-based indices),
+    whose lines are lettered together and whose English may follow a different word order."""
+    mates = {i + 1: {j + 1 for j in g} for g in bubbles or [] for i in g}
     bad = []
     for n, a in answers.items():
         if not a.src or not 0 < n <= len(lines) or _overlap(a.src, lines[n - 1]):
             continue
-        if any(_overlap(a.src, other) >= 2 for i, other in enumerate(lines, start=1) if i != n):
+        if any(_overlap(a.src, other) >= 2 for i, other in enumerate(lines, start=1)
+               if i != n and i not in mates.get(n, ())):
             bad.append(n)
     return bad
 
 
 FIND_PROMPT = ("The text already found in this image has been covered with grey boxes. List any Japanese text that is"
-               " still visible: titles, logos, decorative, rotated, curved or vertical text, text in speech bubbles, or"
+               " still visible: sound effects drawn into the art, titles, logos, decorative, rotated, curved or"
+               " vertical text, text in speech bubbles, or"
                " parts of text sticking out from a grey box. One entry per line of text, with the text and its box as"
                " [ymin, xmin, ymax, xmax] scaled 0-1000. Ignore the grey boxes themselves."
                ' Answer with compact JSON: {"texts": [[text, ymin, xmin, ymax, xmax], ...]}; {"texts": []} if none.')

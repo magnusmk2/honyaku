@@ -51,8 +51,8 @@ class Session:
         with self.lock:
             self.history.clear()
 
-    def translate(self, lines: list[str], room: list[int] | None = None,
-                  image: str | None = None) -> list[core.Answer | None]:
+    def translate(self, lines: list[str], room: list[int] | None = None, image: str | None = None,
+                  bubbles: list[list[int]] | None = None) -> list[core.Answer | None]:
         """An answer for each line (None where there is nothing to translate or the model gave nothing).
         image: the page as a data URL, for the model to see speakers and situation."""
         ids = [i for i, line in enumerate(lines) if core.has_japanese(line)]
@@ -67,14 +67,14 @@ class Session:
         shares = core.split_lines(ids, int(self.cfg["llm"].get("parallel", 1)))
         got: dict[int, core.Answer] = {}
         if len(shares) == 1:
-            got = self._translate_share(lines, ids, ids, history, glossary, rooms, image)
+            got = self._translate_share(lines, ids, ids, history, glossary, rooms, image, bubbles)
         else:  # busy page: the model server writes several shares at once (continuous batching)
             results: list[dict] = [{} for _ in shares]
             errors: list[Exception] = []
 
             def run(k: int, share: list[int]) -> None:
                 try:
-                    results[k] = self._translate_share(lines, share, ids, history, glossary, rooms, image)
+                    results[k] = self._translate_share(lines, share, ids, history, glossary, rooms, image, bubbles)
                 except Exception as e:
                     errors.append(e)
             threads = [threading.Thread(target=run, args=(k, sh)) for k, sh in enumerate(shares)]
@@ -105,18 +105,19 @@ class Session:
         fmt = {"type": "json_schema", "json_schema": {"name": "texts", "strict": True, "schema": core.find_schema()}}
         return core.parse_found(self._chat(msgs, max_tokens=1500, response_format=fmt))
 
-    def _translate_share(self, lines, share, page, history, glossary, rooms, image) -> dict[int, core.Answer]:
+    def _translate_share(self, lines, share, page, history, glossary, rooms, image,
+                         bubbles=None) -> dict[int, core.Answer]:
         want = {i + 1 for i in share}
         got: dict[int, core.Answer] = {}
         for attempt, attempt_image in enumerate([image, None]):   # the retry goes without the picture
             msgs = core.build_messages(lines, share, history, glossary=glossary, room=rooms, page=page,
                                        honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image,
-                                       json_answer=self.json_ok)
+                                       json_answer=self.json_ok, bubbles=bubbles)
             reply = self._answer(msgs, share)
             got = {k: v for k, v in core.parse_reply(reply).items() if k in want}
             if not got:
                 log.warning("unreadable answer from the model: %r", reply[:300])
-            shifted = core.misaligned(lines, got)
+            shifted = core.misaligned(lines, got, bubbles)
             if len(got) >= len(want) and not shifted:
                 break
             if attempt == 0:
@@ -218,7 +219,8 @@ def serve(session: Session, port: int) -> ThreadingHTTPServer:
                 if path == "/find":
                     self._send(200, {"texts": session.find(req["image"])})
                     return
-                answers = session.translate([str(x) for x in req["lines"]], req.get("room"), req.get("image"))
+                answers = session.translate([str(x) for x in req["lines"]], req.get("room"), req.get("image"),
+                                            req.get("bubbles"))
             except Exception as e:
                 log.exception("translation failed")
                 self._send(502, {"error": str(e)})

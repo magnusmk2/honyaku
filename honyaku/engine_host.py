@@ -249,7 +249,8 @@ class HonyakuTranslator(MangaTranslator):
         picture = _picture(ctx.img_rgb, self.vision) if self.vision else None
         self.timings["picture"] = time.monotonic() - t
         request = asyncio.get_running_loop().run_in_executor(
-            None, _post_json, self.translator_url + "/translate", {"lines": lines, "room": room, "image": picture})
+            None, _post_json, self.translator_url + "/translate", {"lines": lines, "room": room, "image": picture,
+                                                          "bubbles": [g for g in layout.groups(spaces) if len(g) > 1]})
         cleaned = await self._timed("erase", self._erase_early(config, ctx))
         reply = await self._timed("wait_model", request)  # the model's time beyond erasing
         kept = []
@@ -257,7 +258,9 @@ class HonyakuTranslator(MangaTranslator):
         for r, sp, text, kind in zip(regions, spaces, reply["translations"], kinds, strict=True):
             r.honyaku_space, r.translation, r.honyaku_kind = sp, (text or "").strip(), kind or "speech"
             r.target_lang = config.translator.target_lang
-            if r.translation and r.translation != r.text.strip():  # nothing to letter: leave the original as it is
+            # Nothing to letter (no translation, the same text, or only punctuation, which is what the model makes of
+            # an OCR line of noise): leave the original as it is.
+            if any(c.isalnum() for c in r.translation) and r.translation != r.text.strip():
                 kept.append(r)
         if cleaned is not None:
             ctx.mask, self.early_inpainted = _restore_untranslated(ctx.img_rgb, *cleaned, regions, kept)
