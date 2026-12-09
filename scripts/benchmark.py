@@ -3,7 +3,8 @@
 
     scripts/benchmark.py IMAGE... [--runs 3] [--json out.json]
 
-Each image is sent to the running engine host the way the daemon sends a capture (8-bit PPM). The translator's
+Each image is sent to the running engine host the way the daemon sends a capture (8-bit PPM, small captures
+enlarged as the default [engine] upscale_below says). The translator's
 context is reset before each image so prompts stay comparable. Needs ImageMagick (`magick`) to make the PPMs.
 """
 import argparse
@@ -12,7 +13,11 @@ import os
 import statistics
 import subprocess
 import time
+import sys
 import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from honyaku import core  # noqa: E402
 
 ENGINE = os.environ.get("HONYAKU_ENGINE", "http://127.0.0.1:5003")
 CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "honyaku", "engine-config.json")
@@ -42,20 +47,24 @@ def main() -> None:
     ap.add_argument("--json")
     a = ap.parse_args()
     with open(CONFIG) as f:
-        config = json.dumps(json.load(f))
+        base = json.load(f)
     ppms = {os.path.basename(p): subprocess.run(["magick", p, "-depth", "8", "ppm:-"], capture_output=True,
                                                 check=True).stdout for p in a.images}
+    height = {name: int(ppm.split()[2]) for name, ppm in ppms.items()}   # PPM header: P6 width height 255
+    configs = {name: json.dumps(core.engine_config(base, height[name], 1400)) for name in ppms}
     # Warm up the engine and, if configured, wait for the local model so the normal path is measured.
-    translate(next(iter(ppms.values())), config)
+    translate(next(iter(ppms.values())), next(iter(configs.values())))
     for _ in range(120):
         if "local model: ready" in honyaku("status") or "local model: off" in honyaku("status"):
             break
         time.sleep(1)
     print(f"status: {honyaku('status')}")
     results = {}
-    cols = ["decode", "detect", "ocr", "find", "merge", "spaces", "picture", "erase", "wait_model", "letter", "total"]
+    cols = ["decode", "upscale", "detect", "ocr", "find", "merge", "spaces", "picture", "erase", "wait_model", "letter",
+            "total"]
     print(f"{'image':22}{'texts':>6}" + "".join(f"{c[:8]:>9}" for c in cols) + f"{'trip':>7}")
     for name, ppm in ppms.items():
+        config = configs[name]
         honyaku("reset")
         translate(ppm, config)  # warm run for this image (models, caches)
         runs = []

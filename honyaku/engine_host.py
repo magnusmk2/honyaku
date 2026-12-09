@@ -9,6 +9,7 @@ GET  /health      -> "ok"
 """
 import asyncio
 import base64
+import concurrent.futures
 import io
 import json
 import logging
@@ -87,12 +88,46 @@ def _panels(img_rgb: np.ndarray, rtl: bool = True) -> list:
     return [[round(v / k) for v in p] for p in panels]
 
 
-sort_module.get_panels_from_array = _panels
+class _EarlyPanels:
+    """Panel detection (for reading order) is CPU work that needs only the image, and upstream runs it after OCR:
+    start it on a thread when detection is done instead, so it overlaps OCR on the GPU."""
+
+    pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="panels")
+    job: tuple | None = None
+
+    @classmethod
+    def start(cls, img_rgb: np.ndarray, rtl: bool) -> None:
+        cls.job = (img_rgb, rtl, cls.pool.submit(_panels, img_rgb, rtl))
+
+    @classmethod
+    def get(cls, img_rgb: np.ndarray, rtl: bool = True) -> list:
+        job, cls.job = cls.job, None
+        if job and job[0] is img_rgb and job[1] == rtl:
+            return job[2].result()
+        return _panels(img_rgb, rtl)
+
+
+sort_module.get_panels_from_array = _EarlyPanels.get
 
 # OCR reads text lines in batches of 16; with 64 a busy screen is one pass instead of two (0.64 -> 0.38 s on 20
 # lines). Measured on the benchmark pages: the same text, apart from one stray "." no longer read.
 _ocr_chunks = model_48px.chunks
 model_48px.chunks = lambda items, _size: _ocr_chunks(items, 64)
+_beam_search = model_48px.OCR.infer_beam_batch_tensor
+
+
+def _beam_search_on_cpu(self, img, img_widths, **kwargs):
+    """Two changes to upstream's OCR beam search. It preallocates room for 255 characters for every line and beam
+    (4.1 GB on a busy 4K screen); a line image is 48 px tall and no character is narrower than 12 px at that
+    height, so size it from the widest line (2.5 GB). And it reads the colours of every character one GPU value
+    at a time, a sync each (thousands on a busy screen): hand it the results already on the CPU."""
+    kwargs["max_seq_length"] = min(kwargs.get("max_seq_length", 255), max(img_widths, default=0) // 12 + 16)
+    return [tuple(x.cpu() if isinstance(x, torch.Tensor) else x for x in item)
+            for item in _beam_search(self, img, img_widths, **kwargs)]
+
+
+model_48px.OCR.infer_beam_batch_tensor = _beam_search_on_cpu
+
 
 
 class HonyakuTranslator(MangaTranslator):
@@ -129,6 +164,8 @@ class HonyakuTranslator(MangaTranslator):
     async def _run_detection(self, config, ctx):
         self._found = None
         result = await self._timed("detect", super()._run_detection(config, ctx))
+        if result[0] and not config.force_simple_sort:
+            _EarlyPanels.start(ctx.img_rgb, config.render.rtl)
         if self.find:  # while OCR runs, the model looks for text the detector did not find (see core.FIND_PROMPT)
             self._found = asyncio.get_running_loop().run_in_executor(
                 None, _post_json, self.translator_url + "/find",
@@ -187,7 +224,14 @@ class HonyakuTranslator(MangaTranslator):
         return await self._timed("merge", super()._run_textline_merge(config, ctx))
 
     async def _run_upscaling(self, config, ctx):
-        return await self._timed("upscale", super()._run_upscaling(config, ctx))
+        """Lanczos resampling instead of upstream's upscaling models. On pages shrunk to 1000 px, OCR got 3.1% of
+        characters wrong after a Lanczos 2x enlargement against 11.2% with ESRGAN 2x (13.5% with none), in 0.03 s
+        instead of 1.4 s (measured 2026-12-09); ESRGAN invents texture that breaks small text."""
+        t = time.monotonic()
+        img, r = ctx.img_colorized, int(config.upscale.upscale_ratio)
+        out = img.resize((img.width * r, img.height * r), Image.Resampling.LANCZOS)
+        self.timings["upscale"] = time.monotonic() - t
+        return out
 
     async def _run_text_translation(self, config, ctx):
         regions = ctx.text_regions or []
@@ -400,3 +444,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

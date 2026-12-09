@@ -245,14 +245,12 @@ def image_size(data: bytes) -> tuple[int, int]:
 
 
 def engine_config(base: dict, height: int, upscale_below: int) -> dict:
-    """Engine settings for one capture. Small captures are upscaled 2x first: at typical reading sizes
-    (page about 1000 px tall) this cut OCR errors from up to 12% to about 1% (measured 2026-12-08)."""
+    """Engine settings for one capture. Small captures are enlarged 2x first (Lanczos, in the engine host): on pages
+    shrunk to 1000 px this cut OCR character errors from 13.5% to 3.1%, and at 800 px from 47% to 16%; 3x was worse
+    (measured 2026-12-09)."""
     cfg = {k: (dict(v) if isinstance(v, dict) else v) for k, v in base.items()}
     up = cfg.setdefault("upscale", {})
-    if 0 < height < upscale_below:
-        up.update(upscaler=up.get("upscaler") or "esrgan", upscale_ratio=2)
-    else:
-        up["upscale_ratio"] = None
+    up["upscale_ratio"] = 2 if 0 < height < upscale_below else None
     return cfg
 
 
