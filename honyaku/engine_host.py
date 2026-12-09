@@ -221,7 +221,14 @@ class HonyakuTranslator(MangaTranslator):
         return result
 
     async def _run_ocr(self, config, ctx):
-        textlines = await self._timed("ocr", super()._run_ocr(config, ctx))
+        floor, config.ocr.prob = config.ocr.prob, 0.001
+        try:
+            textlines = await self._timed("ocr", super()._run_ocr(config, ctx))
+        finally:
+            config.ocr.prob = floor
+        textlines = [t for t in textlines if _confident(t, 0.2 if floor is None else floor)]
+        for t in textlines:
+            _fix_colours(ctx.img_rgb, t)
         found = None
         centres = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in map(_box, textlines)]
         loose = [b for label, b, _ in self._bubble_texts if label == "text_free"
@@ -302,7 +309,15 @@ class HonyakuTranslator(MangaTranslator):
         return [t for t in textlines if not any(_inside(t, r) for r in read)] + read
 
     async def _run_textline_merge(self, config, ctx):
-        return await self._timed("merge", super()._run_textline_merge(config, ctx))
+        if os.environ.get("HONYAKU_DEBUG_LINES"):
+            for t in ctx.textlines:
+                log.info("DBG line %s %r prob %.2f fg %s bg %s", [int(v) for v in _box(t)], t.text, t.prob,
+                         (t.fg_r, t.fg_g, t.fg_b), (t.bg_r, t.bg_g, t.bg_b))
+            for b in self._bubble_texts:
+                log.info("DBG bubtext %s %s %.2f", b[0], [int(v) for v in b[1]], b[2])
+        regions = await self._timed("merge", super()._run_textline_merge(config, ctx))
+        _block_colours(regions, ctx.textlines or [])
+        return regions
 
     async def _run_upscaling(self, config, ctx):
         """Lanczos resampling instead of upstream's upscaling models. On pages shrunk to 1000 px, OCR got 3.1% of
@@ -393,6 +408,64 @@ def _grey_out(img_rgb: np.ndarray, textlines: list) -> np.ndarray:
         x0, y0, x1, y1 = (int(v) for v in _box(q))
         cv2.rectangle(out, (x0 - pad, y0 - pad), (x1 + pad, y1 + pad), (128, 128, 128), -1)
     return out
+
+
+def _confident(line, floor: float) -> bool:
+    """Upstream drops lines whose OCR probability (the product over all characters) is under 0.2, which throws away
+    long lines read correctly: "・FGOmaterial I (15頁)+IV(414頁)・現行最新章" scored 0.013. Also keep a line whose
+    per-character probability is at least 0.8 (that line: 0.90; noise such as "CPa": 0.56)."""
+    n = max(1, len(line.text.strip()))
+    return line.prob >= floor or line.prob ** (1 / n) >= 0.8
+
+
+def _fix_colours(img_rgb: np.ndarray, line) -> None:
+    """OCR's colour estimate takes a dark outline for the text on light lettering over a dark picture (white text,
+    black outline): it reports dark text, and the English came out dark on dark. When the reported text colour and
+    the ground around the line are both dark, letter with the light ink of the original, outlined in the dark."""
+    h, w = img_rgb.shape[:2]
+    x0, y0, x1, y1 = (max(0, int(v)) for v in _box(line))
+    # The ground beside the line along its length, not across it: stacked lines are each other's neighbours.
+    if x1 - x0 >= y1 - y0:
+        pad = max(4, (y1 - y0) // 2)
+        ring = np.concatenate([img_rgb[y0:y1, max(0, x0 - pad):x0].reshape(-1, 3),
+                               img_rgb[y0:y1, x1:min(w, x1 + pad)].reshape(-1, 3)])
+    else:
+        pad = max(4, (x1 - x0) // 2)
+        ring = np.concatenate([img_rgb[max(0, y0 - pad):y0, x0:x1].reshape(-1, 3),
+                               img_rgb[y1:min(h, y1 + pad), x0:x1].reshape(-1, 3)])
+    inside = img_rgb[y0:y1, x0:x1].reshape(-1, 3)
+    if not len(ring) or not len(inside):
+        return
+    lum = lambda c: 0.299 * c[..., 0] + 0.587 * c[..., 1] + 0.114 * c[..., 2]  # noqa: E731
+    fg, bg = np.array([line.fg_r, line.fg_g, line.fg_b]), np.array([line.bg_r, line.bg_g, line.bg_b])
+    ground = float(np.median(lum(ring.astype(float))))
+    if ground >= 100 or lum(fg.astype(float)) >= 100:
+        return
+    light = inside[lum(inside.astype(float)) >= np.percentile(lum(inside.astype(float)), 90)].mean(axis=0)
+    dark = ring[lum(ring.astype(float)) <= np.percentile(lum(ring.astype(float)), 20)].mean(axis=0)
+    if int(fg.max()) - int(fg.min()) > 80:      # coloured text (red on dark): keep it, outline it in the light ink
+        bg = light
+    else:
+        fg, bg = light, dark
+        line.honyaku_light = True
+    line.fg_r, line.fg_g, line.fg_b = (int(v) for v in fg)
+    line.bg_r, line.bg_g, line.bg_b = (int(v) for v in bg)
+
+
+def _block_colours(regions: list, textlines: list) -> None:
+    """A merged block averages its lines' colours: light and dark lines (some not recognised as light lettering,
+    say beside a bright part of the picture) gave grey or maroon English. If most of a block's lines are light
+    lettering on dark, letter the whole block that way."""
+    for r in regions:
+        x0, y0, x1, y1 = r.xyxy
+        lines = [t for t in textlines if x0 <= (_box(t)[0] + _box(t)[2]) / 2 <= x1
+                 and y0 <= (_box(t)[1] + _box(t)[3]) / 2 <= y1]
+        light = [t for t in lines if getattr(t, "honyaku_light", False)]
+        # Coloured lines (red notes) abstain.
+        plain = [t for t in lines if max(t.fg_r, t.fg_g, t.fg_b) - min(t.fg_r, t.fg_g, t.fg_b) <= 80]
+        if light and 2 * len(light) >= len(plain):
+            r.set_font_colors(np.mean([[t.fg_r, t.fg_g, t.fg_b] for t in light], axis=0),
+                              np.mean([[t.bg_r, t.bg_g, t.bg_b] for t in light], axis=0))
 
 
 def _box(q) -> tuple[float, float, float, float]:
