@@ -19,6 +19,8 @@ from pathlib import Path
 
 log = logging.getLogger("honyaku.memory")
 _DROP = re.compile(r"[\W_]+")
+# All-hiragana and long: a phrase (often misread by OCR, like きゅうとあぐれいよん for "cute aggression"), not a name.
+_HIRAGANA_PHRASE = re.compile(r"[ぁ-ゖー〜]{5,}")
 
 
 def key(text: str) -> str:
@@ -82,7 +84,8 @@ class Memory:
     def add_names(self, series: str, names: dict[str, str]) -> None:
         """Names the model used ("花京院": "Kakyoin"); the first rendering of a name is kept."""
         good = {jp.strip(): en.strip() for jp, en in names.items()
-                if isinstance(jp, str) and isinstance(en, str) and 0 < len(jp.strip()) <= 20 and 0 < len(en) <= 40}
+                if isinstance(jp, str) and isinstance(en, str) and 0 < len(jp.strip()) <= 20 and 0 < len(en) <= 40
+                and not _HIRAGANA_PHRASE.fullmatch(jp.strip())}
         if not good:
             return
         with self.lock:

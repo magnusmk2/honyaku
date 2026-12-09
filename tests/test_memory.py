@@ -33,6 +33,7 @@ class MemoryTest(unittest.TestCase):
         m.store("s", [("負けたぜ", "I lost.", "speech")], "")
         m.add_names("s", {"花京院": "Kakyoin"})
         m.add_names("s", {"花京院": "Hayakarin"})      # the first rendering stays
+        m.add_names("s", {"きゅうとあぐれいよん": "Kyuto Agureyon"})   # a hiragana phrase, not a name
         m.save()
         again = memory.Memory(self.path)
         self.assertEqual(again.lookup("s", "負けたぜ", ""), ("I lost.", "speech"))

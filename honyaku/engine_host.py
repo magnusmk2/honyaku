@@ -34,6 +34,7 @@ from PIL import Image
 from manga_translator import Config, MangaTranslator
 from manga_translator.args import parser
 from manga_translator.detection import dispatch as dispatch_detection
+from manga_translator.textline_merge import dispatch as dispatch_textline_merge
 from manga_translator.utils import BASE_PATH, Quadrilateral
 from manga_translator.utils.textblock import TextBlock
 from manga_translator.ocr import model_48px
@@ -359,6 +360,7 @@ class HonyakuTranslator(MangaTranslator):
             for b in self._bubble_texts:
                 log.info("DBG bubtext %s %s %.2f", b[0], [int(v) for v in b[1]], b[2])
         regions = await self._timed("merge", super()._run_textline_merge(config, ctx))
+        regions = await self._split_by_bubble(ctx, regions)
         _block_colours(regions, ctx.textlines or [])
         try:
             t = time.monotonic()
@@ -367,6 +369,41 @@ class HonyakuTranslator(MangaTranslator):
         except Exception:
             log.exception("bubble OCR failed")
         return regions
+
+    async def _split_by_bubble(self, ctx, regions: list) -> list:
+        """Upstream merges neighbouring lines by position alone, so a bubble's first column could join the caption
+        beside it, and the model translated the mix as the caption. A block whose lines lie in different detected
+        bubbles (or partly outside any) is merged again per bubble. Then of two blocks over the same text (a line
+        found twice), the one with more text stays."""
+        if not self._bubbles or not ctx.textlines:
+            return regions
+        h, w = ctx.img_rgb.shape[:2]
+
+        def bubble_of(t) -> int:
+            x0, y0, x1, y1 = _box(t)
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            return next((i for i, b in enumerate(self._bubbles) if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]), -1)
+
+        out = []
+        for r in regions:
+            mine = [t for t in ctx.textlines if any(np.array_equal(t.pts, p) for p in r.lines)]
+            groups: dict[int, list] = {}
+            for t in mine:
+                groups.setdefault(bubble_of(t), []).append(t)
+            if len(groups) < 2:
+                out.append(r)
+                continue
+            for group in groups.values():
+                for sub in await dispatch_textline_merge(group, w, h, verbose=False):
+                    sub.text_raw = sub.text
+                    out.append(sub)
+            log.info("split a block across bubbles: %r -> %s", r.text, [" ".join(t.text for t in g)
+                                                                         for g in groups.values()])
+        keep = []
+        for r in sorted(out, key=lambda r: -len(_ocr_norm(r.text))):
+            if not any(_box_iou(r.xyxy, k.xyxy) > 0.6 for k in keep):
+                keep.append(r)
+        return [r for r in out if r in keep]
 
     def _reread_bubbles(self, ctx, regions: list) -> None:
         """Read again with manga-ocr the bubbles the line OCR was unsure of (per-character confidence under 0.85),
@@ -577,6 +614,14 @@ def _block_colours(regions: list, textlines: list) -> None:
         if light and 2 * len(light) >= len(plain):
             r.set_font_colors(np.mean([[t.fg_r, t.fg_g, t.fg_b] for t in light], axis=0),
                               np.mean([[t.bg_r, t.bg_g, t.bg_b] for t in light], axis=0))
+
+
+def _box_iou(a, b) -> float:
+    iw, ih = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    if iw <= 0 or ih <= 0:
+        return 0.0
+    inter = iw * ih
+    return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
 
 
 def _ocr_norm(text: str) -> str:
