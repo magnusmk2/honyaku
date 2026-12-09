@@ -44,7 +44,12 @@ content into another line or leave a line's meaning out.
 {answer}"""
 
 IMAGE_NOTE = "The attached image is the current page, for context: speakers, expressions, situation."
-ANSWER_JSON = "Answer with a JSON object that maps each line number to its translation."
+ANSWER_JSON = """Answer with compact JSON on one line: an object that maps each line number to [src, translation, kind]:
+  src: the first 4 characters of that Japanese line, copied exactly (so each answer stays on its own line);
+  translation: the English;
+  kind: speech (dialogue), thought, narration (caption boxes), sfx (sound effects), or plain (printed or interface
+  text in an ordinary typeface: notices, labels, signs, dates, prices, websites, menus)."""
+KINDS = ("speech", "thought", "narration", "sfx", "plain")
 ANSWER_LINES = "Answer with exactly one line per input line, in the form <|n|>translation, using the same numbers."
 
 HONORIFICS = {
@@ -122,34 +127,77 @@ def split_lines(ids: list[int], parts: int, min_share: int = 6) -> list[list[int
     return [ids[i:i + size] for i in range(0, len(ids), size)]
 
 
+@dataclass
+class Answer:
+    text: str
+    kind: str = "speech"
+    src: str = ""        # the start of the source line, as the model copied it (empty: not given)
+
+
 def answer_schema(ids: list[int]) -> dict:
-    """JSON schema for the answer: every line number (1-based) present, each a string."""
+    """JSON schema for the answer: every line number (1-based) present, each [src, translation, kind]. Arrays rather
+    than objects: about 30% fewer tokens to generate (no repeated field names)."""
     keys = [str(i + 1) for i in ids]
-    return {"type": "object", "properties": {k: {"type": "string"} for k in keys}, "required": keys,
-            "additionalProperties": False}
+    item = {"type": "array", "minItems": 3, "maxItems": 3,
+            "prefixItems": [{"type": "string", "maxLength": 4}, {"type": "string"},
+                            {"type": "string", "enum": list(KINDS)}]}
+    return {"type": "object", "properties": dict.fromkeys(keys, item), "required": keys, "additionalProperties": False}
 
 
-def parse_reply(text: str) -> dict[int, str]:
-    """Map of 1-based line number to translation, from a JSON object or from <|n|> lines."""
+_SKIP = re.compile(r"[\s\W_○●◆・…「」『』“”\"'（）()【】〈〉《》]+")
+
+
+def _overlap(src: str, line: str) -> int:
+    """How many characters of src appear near the start of line (src may be a reading, or slightly off)."""
+    head = _SKIP.sub("", line)[:12]
+    return sum(1 for ch in dict.fromkeys(_SKIP.sub("", src)) if ch in head)
+
+
+def misaligned(lines: list[str], answers: dict[int, Answer]) -> list[int]:
+    """Line numbers whose answer belongs to another line: its copied src shares nothing with its own line's start
+    but clearly matches a different line. Models sometimes copy a reading (もうさい for 最高) or drop a character,
+    so an imperfect copy alone is not a shift."""
+    bad = []
+    for n, a in answers.items():
+        if not a.src or not 0 < n <= len(lines) or _overlap(a.src, lines[n - 1]):
+            continue
+        if any(_overlap(a.src, other) >= 2 for i, other in enumerate(lines, start=1) if i != n):
+            bad.append(n)
+    return bad
+
+
+def parse_reply(text: str) -> dict[int, Answer]:
+    """Map of 1-based line number to answer, from a JSON object or from <|n|> lines."""
     text = _THINK_RE.sub("", text or "")
     start, end = text.find("{"), text.rfind("}")
     if start != -1 and end > start:
         try:
             obj = json.loads(text[start:end + 1])
             if isinstance(obj, dict):
-                parsed = {int(k): v.strip() for k, v in obj.items()
-                          if str(k).strip().isdigit() and isinstance(v, str) and v.strip()}
+                parsed = {}
+                for k, v in obj.items():
+                    if not str(k).strip().isdigit():
+                        continue
+                    if isinstance(v, list) and len(v) == 3 and all(isinstance(x, str) for x in v):
+                        # An empty translation is an answer too: the model judged there is nothing to letter.
+                        parsed[int(k)] = Answer(v[1].strip(), v[2] if v[2] in KINDS else "speech", v[0])
+                    elif isinstance(v, dict):
+                        en, kind = str(v.get("en", "")).strip(), v.get("kind")
+                        if en:
+                            parsed[int(k)] = Answer(en, kind if kind in KINDS else "speech", str(v.get("src", "")))
+                    elif isinstance(v, str) and v.strip():
+                        parsed[int(k)] = Answer(v.strip())
                 if parsed:
                     return parsed
         except ValueError:
             pass
-    out: dict[int, str] = {}
+    out: dict[int, Answer] = {}
     marks = list(_MARK_RE.finditer(text))
     for k, m in enumerate(marks):
         num = int(m.group(1) or m.group(2))
         body = text[m.end():marks[k + 1].start() if k + 1 < len(marks) else len(text)].strip()
         if body and num not in out:
-            out[num] = body
+            out[num] = Answer(body)
     return out
 
 

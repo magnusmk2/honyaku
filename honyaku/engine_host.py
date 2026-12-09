@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 import urllib.request
@@ -36,6 +37,15 @@ from honyaku import layout
 log = logging.getLogger("honyaku.engine")
 FONTS = os.path.join(BASE_PATH, "fonts")
 PANEL_SIZE = 1200   # panels are found on a copy no larger than this: borders are large structures
+
+
+def _system_font(pattern: str) -> str | None:
+    """A font file from fontconfig, if it has a match for the pattern."""
+    try:
+        path = subprocess.run(["fc-match", "-f", "%{file}", pattern], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return path if path and os.path.exists(path) else None
 
 
 class _PanelCv:
@@ -89,7 +99,11 @@ class HonyakuTranslator(MangaTranslator):
     and the room each has go to honyaku's translator, and the English is fitted into those spaces."""
 
     translator_url = os.environ.get("HONYAKU_TRANSLATOR", "http://127.0.0.1:5010")
-    font = layout.Lettering(os.path.join(FONTS, "anime_ace_3.ttf"), os.path.join(FONTS, "Arial-Unicode-Regular.ttf"))
+    fallback = os.path.join(FONTS, "Arial-Unicode-Regular.ttf")
+    # Comic lettering for speech, thoughts and sound effects; a clean typeface for printed and interface text
+    # (notices, labels, dates, websites) and narration, which a comic font would make look wrong.
+    fonts = {"comic": layout.Lettering(os.path.join(FONTS, "anime_ace_3.ttf"), fallback),
+             "plain": layout.Lettering(_system_font("Noto Sans:medium") or fallback, fallback)}
     input_height = 0
     vision = 0          # longest side of the page picture for the model (0: none), per request
     timings: dict[str, float] = {}
@@ -141,8 +155,9 @@ class HonyakuTranslator(MangaTranslator):
         cleaned = await self._timed("erase", self._erase_early(config, ctx))
         reply = await self._timed("wait_model", request)  # the model's time beyond erasing
         kept = []
-        for r, sp, text in zip(regions, spaces, reply["translations"], strict=True):
-            r.honyaku_space, r.translation = sp, (text or "").strip()
+        kinds = reply.get("kinds") or [None] * len(regions)
+        for r, sp, text, kind in zip(regions, spaces, reply["translations"], kinds, strict=True):
+            r.honyaku_space, r.translation, r.honyaku_kind = sp, (text or "").strip(), kind or "speech"
             r.target_lang = config.translator.target_lang
             if r.translation and r.translation != r.text.strip():  # nothing to letter: leave the original as it is
                 kept.append(r)
@@ -175,7 +190,7 @@ class HonyakuTranslator(MangaTranslator):
         regions = ctx.text_regions or []
         if not regions:
             return ctx.img_inpainted
-        page, lays = layout.letter_page(ctx.img_inpainted, ctx.img_rgb, ctx.mask_raw, regions, self.font,
+        page, lays = layout.letter_page(ctx.img_inpainted, ctx.img_rgb, ctx.mask_raw, regions, self.fonts,
                                         self._scale(ctx), [r.honyaku_space for r in regions])
         tight = [" ".join(lay.lines)[:40] for lay in lays if not lay.fits]
         if tight:
@@ -236,7 +251,13 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         async with lock:
             translator.input_height, translator.timings = image.height, {}
             translator.vision = int(request.headers.get("X-Vision", "0") or 0)
-            ctx = await translator.translate(image, config)
+            try:
+                ctx = await translator.translate(image, config)
+            except torch.OutOfMemoryError:
+                torch.cuda.empty_cache()
+                log.warning("GPU out of memory")
+                # 507: the daemon can free the GPU (unload the local translation model) and try again.
+                raise web.HTTPInsufficientStorage(text="GPU out of memory") from None
             timings = dict(translator.timings, decode=t_decode)
             torch.cuda.empty_cache()  # give cached blocks back: the GPU is shared with the local model and the desktop
         if ctx.result is None:

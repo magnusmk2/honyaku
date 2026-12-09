@@ -82,6 +82,10 @@ def game_running(extra: tuple[str, ...] = ()) -> str | None:
     return ("process " + procs[0]) if procs else None
 
 
+def _unit_active() -> bool:
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT]).returncode == 0
+
+
 def free_gpu_mb() -> int:
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
@@ -196,6 +200,10 @@ class LocalModel:
             if game != self.blocked:
                 log.info("game %s: local model %s", game or "ended", "off" if game else "allowed again")
                 self.blocked = game
+            if self.state == "ready" and not _unit_active():
+                with self.lock:
+                    self.state = "stopped"   # it ended by itself (crash, out-of-memory kill, stopped by hand)
+                log.warning("local model ended unexpectedly; it will start again when needed")
             if game:
                 self.stop("game running: " + game)
             elif self.state == "ready" and time.time() - self.last_used > idle:

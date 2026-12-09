@@ -51,8 +51,9 @@ class Session:
         with self.lock:
             self.history.clear()
 
-    def translate(self, lines: list[str], room: list[int] | None = None, image: str | None = None) -> list[str | None]:
-        """Translations for each line (None where there is nothing to translate or the model gave nothing).
+    def translate(self, lines: list[str], room: list[int] | None = None,
+                  image: str | None = None) -> list[core.Answer | None]:
+        """An answer for each line (None where there is nothing to translate or the model gave nothing).
         image: the page as a data URL, for the model to see speakers and situation."""
         ids = [i for i, line in enumerate(lines) if core.has_japanese(line)]
         if not ids:
@@ -64,7 +65,7 @@ class Session:
         rooms = {lines[i]: room[i] for i in ids if room and i < len(room) and room[i]}
         glossary = self.glossary()
         shares = core.split_lines(ids, int(self.cfg["llm"].get("parallel", 1)))
-        got: dict[int, str] = {}
+        got: dict[int, core.Answer] = {}
         if len(shares) == 1:
             got = self._translate_share(lines, ids, ids, history, glossary, rooms, image)
         else:  # busy page: the model server writes several shares at once (continuous batching)
@@ -86,25 +87,38 @@ class Session:
             for r in results:
                 got.update(r)
         with self.lock:
-            self.history.add(core.Page([lines[i] for i in ids], [got.get(i + 1, lines[i]) for i in ids]))
+            self.history.add(core.Page([lines[i] for i in ids],
+                                       [got[i + 1].text if i + 1 in got and got[i + 1].text else lines[i]
+                                        for i in ids]))
             self.last_used = time.time()
             self.sent += len(ids)
-            self.translated += len(got)
+            self.translated += sum(1 for a in got.values() if a.text)
         for i in ids:
-            log.info("%s  =>  %s", lines[i], got.get(i + 1, "(untranslated)"))
-        return [got.get(i + 1) for i in range(len(lines))]
+            a = got.get(i + 1)
+            log.info("%s  =>  %s", lines[i], f"{a.text}  [{a.kind}]" if a and a.text else "(untranslated)")
+        return [got[i + 1] if i + 1 in got and got[i + 1].text else None for i in range(len(lines))]
 
-    def _translate_share(self, lines, share, page, history, glossary, rooms, image) -> dict[int, str]:
+    def _translate_share(self, lines, share, page, history, glossary, rooms, image) -> dict[int, core.Answer]:
         want = {i + 1 for i in share}
-        got: dict[int, str] = {}
-        for attempt_image in ([image, None] if image else [None]):
+        got: dict[int, core.Answer] = {}
+        for attempt, attempt_image in enumerate([image, None]):   # the retry goes without the picture
             msgs = core.build_messages(lines, share, history, glossary=glossary, room=rooms, page=page,
                                        honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image,
                                        json_answer=self.json_ok)
-            got = {k: v for k, v in core.parse_reply(self._answer(msgs, share)).items() if k in want}
-            if len(got) >= len(want):
+            reply = self._answer(msgs, share)
+            got = {k: v for k, v in core.parse_reply(reply).items() if k in want}
+            if not got:
+                log.warning("unreadable answer from the model: %r", reply[:300])
+            shifted = core.misaligned(lines, got)
+            if len(got) >= len(want) and not shifted:
                 break
-            log.warning("model answered %d of %d lines; retrying", len(got), len(want))
+            if attempt == 0:
+                detail = "; ".join(f"{n}: {got[n].src!r} vs {lines[n - 1][:8]!r}" for n in shifted[:3])
+                log.warning("model answered %d of %d lines, %d shifted (%s); retrying", len(got), len(want),
+                            len(shifted), detail)
+            else:  # still shifted: better untranslated than in the wrong place
+                for n in shifted:
+                    got.pop(n, None)
         return got
 
     def _answer(self, messages: list[dict], ids: list[int]) -> str:
@@ -173,7 +187,8 @@ def _without_images(messages: list[dict]) -> list[dict]:
 
 
 def serve(session: Session, port: int) -> ThreadingHTTPServer:
-    """POST /translate {"lines": [...], "room": [...], "image": data URL or null} -> {"translations": [...]}"""
+    """POST /translate {"lines": [...], "room": [...], "image": data URL or null}
+    -> {"translations": [... or null], "kinds": [speech|thought|narration|sfx|plain or null]}"""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
@@ -192,12 +207,13 @@ def serve(session: Session, port: int) -> ThreadingHTTPServer:
                 return
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                out = session.translate([str(x) for x in req["lines"]], req.get("room"), req.get("image"))
+                answers = session.translate([str(x) for x in req["lines"]], req.get("room"), req.get("image"))
             except Exception as e:
                 log.exception("translation failed")
                 self._send(502, {"error": str(e)})
                 return
-            self._send(200, {"translations": out})
+            self._send(200, {"translations": [a.text if a else None for a in answers],
+                             "kinds": [a.kind if a else None for a in answers]})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True, name="translator").start()

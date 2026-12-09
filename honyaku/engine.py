@@ -83,6 +83,10 @@ def capture(region: Region) -> bytes:
     return subprocess.run(["grim", "-g", region.grim(), "-t", "ppm", "-"], capture_output=True, check=True).stdout
 
 
+class GpuMemoryError(RuntimeError):
+    """The engine ran out of GPU memory; freeing GPU memory and retrying can help."""
+
+
 def translate_image(image: bytes, engine: dict, vision: int = 0) -> tuple[bytes, int, int, int]:
     """Send a capture to honyaku's engine host. vision: longest side of the page picture the model gets (0: none).
     Returns raw RGB pixels, width, height and regions drawn."""
@@ -95,6 +99,8 @@ def translate_image(image: bytes, engine: dict, vision: int = 0) -> tuple[bytes,
         with urllib.request.urlopen(req, timeout=float(engine["timeout"])) as r:
             return r.read(), int(r.headers["X-Width"]), int(r.headers["X-Height"]), int(r.headers["X-Regions"])
     except urllib.error.HTTPError as e:
+        if e.code == 507:
+            raise GpuMemoryError("the GPU ran out of memory") from None
         raise RuntimeError(f"engine error {e.code}: {e.read().decode(errors='replace')[:300]}") from None
     except urllib.error.URLError as e:
         if isinstance(e.reason, ConnectionRefusedError):

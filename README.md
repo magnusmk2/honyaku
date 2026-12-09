@@ -116,10 +116,13 @@ manga-ocr. That file is read on every translation; changes to `config.toml` need
    its bubble or caption box, or modest room over open art. Texts split from one block share a space, and spaces
    never overlap. It sends the lines and the room each has (in characters) to honyaku's translator
    (`127.0.0.1:5010`, in the daemon), which asks the model for JSON (grammar-constrained where the server supports
-   it) with the page picture, the previous pages and the glossary. Text that is not Japanese is left alone; if
-   nothing was translated, nothing is shown.
+   it) with the page picture, the previous pages and the glossary. For each line the model returns the first few
+   characters of the Japanese (answers that land on the wrong line are caught and retried), the English, and the
+   kind of text. Text that is not Japanese is left alone; if nothing was translated, nothing is shown.
 4. The English is fitted into each space: the largest size at which it wraps inside the space's shape, sizes kept
-   consistent across the page, then lettered with a fallback font for symbols.
+   consistent across the page. Speech, thoughts and sound effects are lettered in a comic font; printed or interface
+   text (notices, labels, dates, websites) and narration in a clean sans-serif (Noto Sans), with a fallback font for
+   symbols.
 5. The result is shown on a layer-shell surface exactly over the original.
 
 Measured with `scripts/benchmark.py` on an RTX 5090 with the local model (median of warm runs, engine time):

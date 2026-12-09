@@ -460,8 +460,12 @@ def groups(spaces: list[Space]) -> list[list[int]]:
     return list(order.values())
 
 
-def letter_page(inpainted: np.ndarray, original: np.ndarray, text_mask: np.ndarray, regions: list, font: Lettering,
-                scale: float = 1.0, spaces: list[Space] | None = None) -> tuple[np.ndarray, list[Layout]]:
+PLAIN_KINDS = ("plain", "narration")   # lettered in the clean typeface; everything else in the comic one
+
+
+def letter_page(inpainted: np.ndarray, original: np.ndarray, text_mask: np.ndarray, regions: list,
+                fonts: dict[str, Lettering] | Lettering, scale: float = 1.0,
+                spaces: list[Space] | None = None) -> tuple[np.ndarray, list[Layout]]:
     """Letter every region's translation onto the inpainted page. regions: objects with xyxy, font_size,
     translation and get_font_colors() (manga-image-translator TextBlocks). Texts sharing a bubble or box are
     lettered together as one block."""
@@ -470,10 +474,15 @@ def letter_page(inpainted: np.ndarray, original: np.ndarray, text_mask: np.ndarr
         spaces = find_spaces(original, text_mask, [tuple(int(v) for v in r.xyxy) for r in regions], glyphs)
     blocks = groups(spaces)
     texts = [" ".join(regions[i].translation.strip() for i in m if regions[i].translation.strip()) for m in blocks]
+    if isinstance(fonts, Lettering):
+        fonts = {"comic": fonts, "plain": fonts}
+    block_fonts = [fonts["plain" if getattr(regions[m[0]], "honyaku_kind", "speech") in PLAIN_KINDS else "comic"]
+                   for m in blocks]
     sizes_in = [int(np.median([glyphs[i] for i in m])) for m in blocks]
     floor = int(MIN_PX * scale)
     limits = [(max(floor, int(g * 0.95)), max(floor, min(int(g * 0.95), int(g * 0.35)))) for g in sizes_in]
-    layouts = [fit(spaces[m[0]], t, font, hi, lo) for m, t, (hi, lo) in zip(blocks, texts, limits, strict=True)]
+    layouts = [fit(spaces[m[0]], t, f, hi, lo)
+               for m, t, f, (hi, lo) in zip(blocks, texts, block_fonts, limits, strict=True)]
     # Consistency: texts lettered at a similar size in the original get similar sizes here (scanlations keep one
     # size for dialogue), and nothing is much larger than the page's typical lettering.
     page_sizes = sorted(x.size for x in layouts if x.lines)
@@ -485,10 +494,10 @@ def letter_page(inpainted: np.ndarray, original: np.ndarray, text_mask: np.ndarr
             caps.append(int(page_sizes[len(page_sizes) // 2] * 1.35))
         cap = min(caps) if caps else lay.size
         if lay.lines and lay.size > cap:
-            layouts[i] = fit(spaces[blocks[i][0]], texts[i], font, cap, min(cap, limits[i][1]))
+            layouts[i] = fit(spaces[blocks[i][0]], texts[i], block_fonts[i], cap, min(cap, limits[i][1]))
     page = Image.fromarray(inpainted)
     draw = ImageDraw.Draw(page)
-    for m, lay in zip(blocks, layouts, strict=True):
+    for m, lay, font in zip(blocks, layouts, block_fonts, strict=True):
         fg, bg = _colours(regions[m[0]])
         sw = max(1, round(lay.size * 0.09))
         asc = font.font(lay.size).getmetrics()[0]

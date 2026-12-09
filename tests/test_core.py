@@ -12,30 +12,60 @@ class Japanese(unittest.TestCase):
 
 
 class Reply(unittest.TestCase):
+    @staticmethod
+    def texts(parsed):
+        return {k: v.text for k, v in parsed.items()}
+
     def test_parse_variants(self):
         text = "<think>hmm</think><|1|> Hey!\n<2>Wait...\n< |3| >Huh?\n<|1|>dup"
-        self.assertEqual(core.parse_reply(text), {1: "Hey!", 2: "Wait...", 3: "Huh?"})
+        self.assertEqual(self.texts(core.parse_reply(text)), {1: "Hey!", 2: "Wait...", 3: "Huh?"})
 
     def test_parse_json_answer(self):
         text = 'Sure: {"1": " Hey! ", "3": "Huh?", "x": "no", "4": ""}'
-        self.assertEqual(core.parse_reply(text), {1: "Hey!", 3: "Huh?"})
+        self.assertEqual(self.texts(core.parse_reply(text)), {1: "Hey!", 3: "Huh?"})
+
+    def test_parse_answer_objects(self):
+        text = ('{"1": {"src": "おい", "en": "Hey!", "kind": "speech"},'
+                ' "2": {"src": "予約", "en": "Pre-order period", "kind": "plain"},'
+                ' "3": {"src": "ドド", "en": "RUMBLE", "kind": "loud"}, "4": {"src": "x", "en": "", "kind": "sfx"}}')
+        got = core.parse_reply(text)
+        self.assertEqual(self.texts(got), {1: "Hey!", 2: "Pre-order period", 3: "RUMBLE"})
+        self.assertEqual([got[1].kind, got[2].kind, got[3].kind], ["speech", "plain", "speech"])  # unknown kind
+        self.assertEqual(got[2].src, "予約")
+
+    def test_parse_answer_arrays(self):
+        got = core.parse_reply('{"1": ["おい", "Hey!", "speech"], "2": ["予約期間", "Pre-order period", "plain"],'
+                               ' "3": ["x", "", "sfx"], "4": ["a", "b"]}')
+        self.assertEqual(self.texts(got), {1: "Hey!", 2: "Pre-order period", 3: ""})  # empty: nothing to letter
+        self.assertEqual((got[2].kind, got[2].src), ("plain", "予約期間"))
 
     def test_parse_lost_closing_bracket_and_hearts(self):
         text = "<|1|>I <3 you\n<|2|Next line\n<2|0|>odd"
-        self.assertEqual(core.parse_reply(text)[1], "I <3 you")
-        self.assertEqual(core.parse_reply(text)[2], "Next line\n<2|0|>odd")
+        self.assertEqual(core.parse_reply(text)[1].text, "I <3 you")
+        self.assertEqual(core.parse_reply(text)[2].text, "Next line\n<2|0|>odd")
 
     def test_answer_schema(self):
         sch = core.answer_schema([0, 2])
         self.assertEqual(sch["required"], ["1", "3"])
         self.assertFalse(sch["additionalProperties"])
+        item = sch["properties"]["1"]
+        self.assertEqual(item["type"], "array")
+        self.assertEqual(item["prefixItems"][0]["maxLength"], 4)
+        self.assertIn("plain", item["prefixItems"][2]["enum"])
 
-    def test_room_hint_by_source_text(self):
-        msgs = core.build_messages(["おい", "待て"], [0, 1], core.History(), room={"待て": 12})
-        self.assertIn("Room for each line, in characters (roughly): 2: 12", msgs[1]["content"])
-        self.assertIn("JSON object", msgs[0]["content"])
-        lines = core.build_messages(["おい"], [0], core.History(), json_answer=False)
-        self.assertIn("<|n|>translation", lines[0]["content"])
+    def test_misaligned_answers_are_detected(self):
+        lines = ["○この村には何もない", "『“私”が良いと思うから』そんな", "けれど…"]
+        ok = {1: core.Answer("There is nothing", "speech", "この村"), 2: core.Answer("x", "speech", "『私が良い"),
+              3: core.Answer("But", "speech", "")}
+        self.assertEqual(core.misaligned(lines, ok), [])          # marks and quotes ignored; empty src skipped
+        shifted = {1: core.Answer("Was I forcing", "speech", "私が良"), 2: core.Answer("Nothing", "speech", "この村")}
+        self.assertEqual(core.misaligned(lines, shifted), [1, 2])
+
+    def test_readings_and_slips_are_not_shifts(self):
+        lines = ["さあ皆さん盛大なる拍手で", "もう最高！", "私の魔法薬に、服に", "まず最初はコリアンダー"]
+        got = {1: core.Answer("a", "speech", "さあみな"), 2: core.Answer("b", "speech", "もうさい"),
+               3: core.Answer("c", "speech", "わたしの"), 4: core.Answer("d", "speech", "まず初")}
+        self.assertEqual(core.misaligned(lines, got), [])
 
 
 class Messages(unittest.TestCase):
