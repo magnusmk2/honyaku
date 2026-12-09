@@ -38,6 +38,6 @@ jobs:
       - name: Lint
         run: |
           python3 -m pip install --quiet ruff==0.17.6
-          ruff check --select E,F,W,B,SIM,PIE,UP,C4,RET,PERF,RUF --ignore RUF001,RUF002,RUF003,RUF012,RUF100,UP036 --line-length 120 honyaku tests bin/honyaku scripts tests/cachyos/stubs/hyprctl
+          ruff check --select E,F,W,B,SIM,PIE,UP,C4,RET,PERF,RUF --ignore RUF001,RUF002,RUF003,RUF012,RUF100,UP036 --line-length 120 honyaku tests bin/honyaku bin/honyaku-native-host scripts tests/cachyos/stubs/hyprctl
       - name: Shell syntax
         run: for f in install.sh tests/cachyos/*.sh; do bash -n "$f"; done
