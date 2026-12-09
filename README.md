@@ -140,6 +140,11 @@ Measured with `scripts/benchmark.py` on an RTX 5090 with the local model (median
 0.9-1.0 s for a page or screen with a few texts, 1.5 s with 12 texts, 2.2 s for a busy 4K screen with 20 texts.
 Run it yourself with `scripts/benchmark.py IMAGE...`; it prints the time of every stage.
 
+To check reading accuracy, put test pages in `~/.local/share/honyaku/eval/` with a `.txt` beside each listing the
+Japanese lines the page really contains, and run `scripts/evaluate.py`: it prints the share of those characters
+read, the lines missed, and with `--verbose` what was read instead. `HONYAKU_EVAL_CONFIG` tries other engine
+settings, e.g. `HONYAKU_EVAL_CONFIG='{"detector": {"detector": "ctd"}}'`.
+
 ## Troubleshooting
 
 | What you see | What to do |

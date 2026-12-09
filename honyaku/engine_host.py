@@ -4,7 +4,8 @@ Replaces upstream's server + worker pair, which pickled every image between two 
 PNG result back line by line (about 2 s of a 4K page in testing).
 
 POST /translate   body: the capture (PNG or PPM); header X-Config: engine settings as JSON
-                  -> raw RGB pixels; headers X-Width, X-Height, X-Regions (text regions drawn)
+                  -> raw RGB pixels; headers X-Width, X-Height, X-Regions (text regions drawn), X-Texts (the text read,
+                  percent-encoded JSON list, for scripts/evaluate.py)
 GET  /health      -> "ok"
 """
 import asyncio
@@ -15,9 +16,13 @@ import json
 import logging
 import os
 import subprocess
+import math
+import re
 import sys
+import unicodedata
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 import cv2
@@ -30,12 +35,13 @@ from manga_translator import Config, MangaTranslator
 from manga_translator.args import parser
 from manga_translator.detection import dispatch as dispatch_detection
 from manga_translator.utils import BASE_PATH, Quadrilateral
+from manga_translator.utils.textblock import TextBlock
 from manga_translator.ocr import model_48px
 from manga_translator.utils import sort as sort_module
 from manga_translator.utils.panel.kumikolib import Kumiko
 from manga_translator.utils.panel.lib import page as panel_page
 
-from honyaku import layout
+from honyaku import core, layout
 
 log = logging.getLogger("honyaku.engine")
 FONTS = os.path.join(BASE_PATH, "fonts")
@@ -133,6 +139,39 @@ class _Bubbles:
         return bubbles, texts
 
 
+class _MangaOcr:
+    """manga-ocr (kha-white/manga-ocr-base, trained on manga) reads a whole bubble's text block in one pass,
+    multi-column vertical text included: hand-drawn lettering and lines the line-by-line OCR cut short. It makes
+    its own kana slips, so it is used only where the line OCR was unsure or read nothing. Loaded on first use
+    (450 MB of GPU memory)."""
+
+    model = processor = tokenizer = None
+    lock = threading.Lock()
+
+    @classmethod
+    def load(cls) -> bool:
+        with cls.lock:
+            if cls.model is None:
+                try:
+                    from manga_ocr.ocr import MangaOcr
+                except ImportError:
+                    return False
+                m = MangaOcr()
+                cls.model, cls.processor, cls.tokenizer = m.model, m.processor, m.tokenizer
+            return True
+
+    @classmethod
+    def read(cls, crops: list) -> list[str]:
+        """The text of each crop (PIL images), in one batch."""
+        if not crops or not cls.load():
+            return [""] * len(crops)
+        from manga_ocr.ocr import post_process
+        pixels = cls.processor([c.convert("L").convert("RGB") for c in crops], return_tensors="pt").pixel_values
+        with torch.no_grad():
+            out = cls.model.generate(pixels.to(cls.model.device), max_length=300)
+        return [post_process(cls.tokenizer.decode(o, skip_special_tokens=True)).replace("．．．", "…") for o in out]
+
+
 class _EarlyPanels:
     """Panel detection (for reading order) is CPU work that needs only the image, and upstream runs it after OCR:
     start it on a thread when detection is done instead, so it overlaps OCR on the GPU."""
@@ -186,6 +225,7 @@ class HonyakuTranslator(MangaTranslator):
     fonts = {"comic": layout.Lettering(os.path.join(FONTS, "anime_ace_3.ttf"), fallback),
              "plain": layout.Lettering(_system_font("Noto Sans:medium") or fallback, fallback)}
     input_height = 0
+    read_texts: list[str] = []   # every text region's OCR text, this page
     vision = 0          # longest side of the page picture for the model (0: none), per request
     find = 0            # longest side of the picture the model lists the page's text from (0: off), per request
     _bubbles: list = []         # speech bubble boxes from _Bubbles, for this page
@@ -317,7 +357,56 @@ class HonyakuTranslator(MangaTranslator):
                 log.info("DBG bubtext %s %s %.2f", b[0], [int(v) for v in b[1]], b[2])
         regions = await self._timed("merge", super()._run_textline_merge(config, ctx))
         _block_colours(regions, ctx.textlines or [])
+        try:
+            t = time.monotonic()
+            self._reread_bubbles(ctx, regions)
+            self.timings["bubble_ocr"] = time.monotonic() - t
+        except Exception:
+            log.exception("bubble OCR failed")
         return regions
+
+    def _reread_bubbles(self, ctx, regions: list) -> None:
+        """Read again with manga-ocr the bubbles the line OCR was unsure of (per-character confidence under 0.85),
+        and give a bubble with text but no block one from manga-ocr's reading. Only those: on the test pages
+        (scripts/evaluate.py) the line OCR was right elsewhere, and preferring manga-ocr everywhere scored worse
+        (96.9% of characters against 98.8%, 2026-12-09)."""
+        lines = ctx.textlines or []
+        unsure, empty = [], []
+        for label, b, _ in self._bubble_texts:
+            if label != "text_bubble":
+                continue
+            inside = [r for r in regions if b[0] <= (r.xyxy[0] + r.xyxy[2]) / 2 <= b[2]
+                      and b[1] <= (r.xyxy[1] + r.xyxy[3]) / 2 <= b[3]]
+            if not inside:
+                empty.append(b)
+            elif len(inside) == 1:
+                r = inside[0]
+                mine = [t for t in lines if r.xyxy[0] <= (_box(t)[0] + _box(t)[2]) / 2 <= r.xyxy[2]
+                        and r.xyxy[1] <= (_box(t)[1] + _box(t)[3]) / 2 <= r.xyxy[3] and t.text.strip()]
+                chars = sum(len(t.text.strip()) for t in mine)
+                per_char = math.exp(sum(math.log(max(t.prob, 1e-9)) for t in mine) / max(1, chars)) if mine else 0
+                if per_char < 0.85:
+                    unsure.append((r, b, per_char))
+        if not unsure and not empty:
+            return
+        image = Image.fromarray(ctx.img_rgb)
+        boxes = [b for _, b, _ in unsure] + empty
+        texts = _MangaOcr.read([image.crop((max(0, int(b[0]) - 4), max(0, int(b[1]) - 4), int(b[2]) + 4,
+                                            int(b[3]) + 4)) for b in boxes])
+        for (r, _b, per_char), text in zip(unsure, texts, strict=False):
+            if _ocr_norm(text) and core.has_japanese(text):
+                log.info("bubble re-read by manga-ocr (%.2f per char): %r -> %r", per_char, r.text, text)
+                r.text, r.texts = text, [text]
+        # Stylised lettering neither detector pass outlined: a block of its own, erased by its ink (a bubble's
+        # ground is plain).
+        for b, text in zip(empty, texts[len(unsure):], strict=True):
+            if core.has_japanese(text):
+                line = _ink_line(ctx, b)
+                w, h = b[2] - b[0], b[3] - b[1]
+                regions.append(TextBlock([line.pts], [text], font_size=min(w, h) * 0.8, prob=0.5,
+                                         fg_color=(0, 0, 0), bg_color=(255, 255, 255),
+                                         direction="v" if h > 1.3 * w else "h"))
+                log.info("bubble with no block read by manga-ocr: %r", text)
 
     async def _run_upscaling(self, config, ctx):
         """Lanczos resampling instead of upstream's upscaling models. On pages shrunk to 1000 px, OCR got 3.1% of
@@ -338,6 +427,7 @@ class HonyakuTranslator(MangaTranslator):
         glyphs = [max(8, int(r.font_size)) for r in regions]
         spaces = layout.find_spaces(ctx.img_rgb, ctx.mask_raw, boxes, glyphs)
         lines = [r.text for r in regions]
+        self.read_texts = lines
         room = layout.budgets(spaces, glyphs, lines, self._scale(ctx))
         # Start the translation first, then erase the text while the model writes: neither needs the other.
         self.timings["spaces"] = time.monotonic() - t
@@ -466,6 +556,10 @@ def _block_colours(regions: list, textlines: list) -> None:
         if light and 2 * len(light) >= len(plain):
             r.set_font_colors(np.mean([[t.fg_r, t.fg_g, t.fg_b] for t in light], axis=0),
                               np.mean([[t.bg_r, t.bg_g, t.bg_b] for t in light], axis=0))
+
+
+def _ocr_norm(text: str) -> str:
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text or ""))
 
 
 def _box(q) -> tuple[float, float, float, float]:
@@ -597,7 +691,7 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         t_decode = time.monotonic() - t0
         config = Config.model_validate(json.loads(request.headers.get("X-Config", "{}")))
         async with lock:
-            translator.input_height, translator.timings = image.height, {}
+            translator.input_height, translator.timings, translator.read_texts = image.height, {}, []
             translator.vision = int(request.headers.get("X-Vision", "0") or 0)
             translator.find = int(request.headers.get("X-Find", "0") or 0)
             try:
@@ -620,7 +714,8 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         log.info("%dx%d -> %dx%d, %d regions: %s", image.width, image.height, out.width, out.height, regions, stages)
         return web.Response(body=out.tobytes(), content_type="application/octet-stream",
                             headers={"X-Width": str(out.width), "X-Height": str(out.height),
-                                     "X-Regions": str(regions), "X-Timings": stages})
+                                     "X-Regions": str(regions), "X-Timings": stages,
+                                     "X-Texts": urllib.parse.quote(json.dumps(translator.read_texts))})
 
     async def health(_: web.Request) -> web.Response:
         return web.Response(text="ok")
