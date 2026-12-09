@@ -143,7 +143,10 @@ Run it yourself with `scripts/benchmark.py IMAGE...`; it prints the time of ever
 To check reading accuracy, put test pages in `~/.local/share/honyaku/eval/` with a `.txt` beside each listing the
 Japanese lines the page really contains, and run `scripts/evaluate.py`: it prints the share of those characters
 read, the lines missed, and with `--verbose` what was read instead. `HONYAKU_EVAL_CONFIG` tries other engine
-settings, e.g. `HONYAKU_EVAL_CONFIG='{"detector": {"detector": "ctd"}}'`.
+settings, e.g. `HONYAKU_EVAL_CONFIG='{"detector": {"detector": "ctd"}}'`. `scripts/make_eval_pages.py` makes test pages with
+exactly known text in 22 display formats (web pages, app screens, game text boxes, subtitles, vertical text,
+furigana, signage, a low-quality scan, low contrast, dense small text, and one page per typeface) into
+`~/.local/share/honyaku/eval/formats`; score them with `scripts/evaluate.py ~/.local/share/honyaku/eval/formats`.
 
 ## Troubleshooting
 

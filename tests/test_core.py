@@ -175,6 +175,22 @@ class EngineConfig(unittest.TestCase):
         self.assertIsNone(base["upscale"]["upscale_ratio"])  # base left unchanged
 
 
+class Furigana(unittest.TestCase):
+    def test_small_kana_above_a_line(self):
+        boxes = [(120, 360, 260, 392), (120, 400, 900, 464), (120, 600, 900, 664), (130, 560, 200, 592)]
+        texts = ["かんじ", "漢字の読み方を覚えましょう。", "山の上に大きな木があります。", "やま"]
+        self.assertEqual(core.furigana(boxes, texts), {0, 3})
+
+    def test_ordinary_kana_lines_stay(self):
+        boxes = [(100, 100, 700, 160), (100, 180, 700, 240), (100, 300, 300, 330)]
+        texts = ["ありがとうございました", "またお越しください", "ユーザー"]   # same size, or not above a bigger line
+        self.assertEqual(core.furigana(boxes, texts), set())
+
+    def test_vertical_reading_to_the_right(self):
+        boxes = [(1240, 260, 1304, 900), (1308, 660, 1340, 720)]
+        self.assertEqual(core.furigana(boxes, ["雨の降る夜、彼女は一人で駅に立っていた。", "えき"]), {1})
+
+
 class Monitors(unittest.TestCase):
     def test_rotation_and_scale(self):
         m = {"width": 2560, "height": 1440, "scale": 1.0}

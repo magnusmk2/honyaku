@@ -267,6 +267,31 @@ def image_size(data: bytes) -> tuple[int, int]:
     raise ValueError("not a PNG or PPM image")
 
 
+_KANA = re.compile(r"^[\u3041-\u309f\u30a0-\u30ffー]+$")
+
+
+def furigana(boxes: list[tuple[float, float, float, float]], texts: list[str]) -> set[int]:
+    """Indices of furigana: small all-kana lines just above a line at least 1.6 times their size (beside it, to the
+    right, for vertical text), overlapping it along its length. They are reading aids for the line's kanji; read as
+    text they were merged into it ("かんじ漢字の読み方") or translated as junk of their own ("おぼ")."""
+    out = set()
+    for i, ((x0, y0, x1, y1), text) in enumerate(zip(boxes, texts, strict=True)):
+        if not _KANA.match(re.sub(r"\s", "", text or "")):
+            continue
+        h, w = y1 - y0, x1 - x0
+        for j, (a0, b0, a1, b1) in enumerate(boxes):
+            if j == i:
+                continue
+            bh, bw = b1 - b0, a1 - a0
+            if bw >= bh and w >= h * 0.8:  # horizontal: above the line, overlapping it across
+                if bh >= 1.6 * h and min(x1, a1) - max(x0, a0) > 0.5 * w and -0.5 * h <= b0 - y1 <= 0.6 * bh:
+                    out.add(i)
+            elif bh > bw and h >= w * 0.8 and bw >= 1.6 * w and min(y1, b1) - max(y0, b0) > 0.5 * h \
+                    and -0.5 * w <= x0 - a1 <= 0.6 * bw:  # vertical: to the right of the column
+                out.add(i)
+    return out
+
+
 def engine_config(base: dict, height: int, upscale_below: int) -> dict:
     """Engine settings for one capture. Small captures are enlarged 2x first (Lanczos, in the engine host): on pages
     shrunk to 1000 px this cut OCR character errors from 13.5% to 3.1%, and at 800 px from 47% to 16%; 3x was worse

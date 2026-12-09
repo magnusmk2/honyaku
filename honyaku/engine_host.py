@@ -266,11 +266,11 @@ class HonyakuTranslator(MangaTranslator):
             textlines = await self._timed("ocr", super()._run_ocr(config, ctx))
         finally:
             config.ocr.prob = floor
-        textlines = [t for t in textlines if _confident(t, 0.2 if floor is None else floor)]
+        textlines, ruby = _without_furigana([t for t in textlines if _confident(t, 0.2 if floor is None else floor)])
         for t in textlines:
             _fix_colours(ctx.img_rgb, t)
         found = None
-        centres = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in map(_box, textlines)]
+        centres = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in map(_box, textlines + ruby)]
         loose = [b for label, b, _ in self._bubble_texts if label == "text_free"
                  and not any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for cx, cy in centres)]
         # The model looks for text the detectors did not find (see core.FIND_PROMPT) only where the bubble detector
@@ -280,12 +280,12 @@ class HonyakuTranslator(MangaTranslator):
             log.info("%d uncovered text area(s) outside bubbles: asking the model", len(loose))
             found = asyncio.get_running_loop().run_in_executor(
                 None, _post_json, self.translator_url + "/find",
-                {"image": _picture(_grey_out(ctx.img_rgb, textlines), self.find)})
+                {"image": _picture(_grey_out(ctx.img_rgb, textlines + ruby), self.find)})
         try:
             textlines = await self._timed("find", self._add_missed(config, ctx, textlines, found))
         except Exception:
             log.exception("finding missed text failed")
-        return textlines
+        return _without_furigana(textlines + ruby)[0]   # readings found again by the search: out again
 
     async def _add_missed(self, config, ctx, textlines: list, pending) -> list:
         """Detect again around text that OCR did not read, and read what that finds: text boxes from the bubble
@@ -498,6 +498,14 @@ def _grey_out(img_rgb: np.ndarray, textlines: list) -> np.ndarray:
         x0, y0, x1, y1 = (int(v) for v in _box(q))
         cv2.rectangle(out, (x0 - pad, y0 - pad), (x1 + pad, y1 + pad), (128, 128, 128), -1)
     return out
+
+
+def _without_furigana(lines: list) -> tuple[list, list]:
+    """(lines, furigana lines left out): see core.furigana."""
+    ruby = core.furigana([_box(t) for t in lines], [t.text for t in lines])
+    if ruby:
+        log.info("left out %d furigana line(s): %s", len(ruby), ", ".join(lines[i].text for i in sorted(ruby)))
+    return [t for i, t in enumerate(lines) if i not in ruby], [t for i, t in enumerate(lines) if i in ruby]
 
 
 def _confident(line, floor: float) -> bool:

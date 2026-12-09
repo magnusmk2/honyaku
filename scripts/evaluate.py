@@ -9,7 +9,8 @@ Japanese lines the page really contains, one per line. Each page goes to the run
 sends a capture; the engine reports the text it read (X-Texts). For every expected line the best-matching text read
 counts its matching characters (punctuation and spaces ignored, NFKC-normalised): the page's score is the share of
 expected characters read. A line under half read is "missed". Extra Japanese text read that matches no expected line
-is listed as "extra" (often real text left out of the .txt, such as a browser tab title), not scored.
+is "extra": its share of the Japanese characters read is shown (junk such as furigana read as text, but also real
+text left out of the .txt, such as a browser tab title or the art behind a test page).
 """
 import argparse
 import difflib
@@ -67,8 +68,10 @@ def score(expected: list[str], texts: list[str]) -> dict:
         lines.append({"expected": line, "share": m / len(e) if e else 1.0, "read": best})
     extra = [t for t, r in zip(texts, reads, strict=True) if core.has_japanese(t)
              and max((matched(r, norm(e)) for e in expected), default=0) < 0.3 * max(1, len(r))]
+    japanese = sum(len(norm(t)) for t in texts if core.has_japanese(t))
+    junk = sum(len(norm(t)) for t in extra) / japanese if japanese else 0.0
     return {"score": got / total if total else 1.0, "missed": [x for x in lines if x["share"] < 0.5],
-            "lines": lines, "extra": extra}
+            "lines": lines, "extra": extra, "extra_share": junk}
 
 
 def main() -> None:
@@ -94,7 +97,7 @@ def main() -> None:
         n = sum(len(norm(e)) for e in expected)
         got, total = got + res["score"] * n, total + n
         print(f"{name:22} {100 * res['score']:5.1f}%  missed {len(res['missed']):2}/{len(expected):<2}  "
-              f"extra {len(res['extra']):2}  {seconds:5.2f} s")
+              f"extra {100 * res['extra_share']:4.0f}%  {seconds:5.2f} s")
         if a.verbose:
             for x in res["lines"]:
                 if x["share"] < 1:
