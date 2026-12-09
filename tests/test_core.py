@@ -164,6 +164,11 @@ class EngineConfig(unittest.TestCase):
         self.assertEqual(core.image_size(self.PNG), (1600, 1000))
         self.assertEqual(core.image_size(b"P6\n3840 2160\n255\n" + bytes(9)), (3840, 2160))
         self.assertEqual(core.image_size(b"P6\n# grim\n1440 2560\n255\n"), (1440, 2560))
+        jpeg = (b"\xff\xd8" + b"\xff\xe0\x00\x10" + bytes(14)                    # SOI, APP0 (16 bytes)
+                + b"\xff\xc0\x00\x11\x08" + (123).to_bytes(2, "big") + (321).to_bytes(2, "big") + bytes(12))
+        self.assertEqual(core.image_size(jpeg), (321, 123))
+        vp8x = b"RIFF" + bytes(4) + b"WEBPVP8X" + bytes(8) + (320).to_bytes(3, "little") + (122).to_bytes(3, "little")
+        self.assertEqual(core.image_size(vp8x), (321, 123))
         with self.assertRaises(ValueError):
             core.image_size(b"GIF89a" + bytes(30))
 

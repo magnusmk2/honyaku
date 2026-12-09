@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+"""Chrome native-messaging host for the honyaku extension: relays between the extension (length-prefixed JSON on
+stdin/stdout, as Chrome speaks it) and the honyaku daemon (JSON lines on $XDG_RUNTIME_DIR/honyaku-ext.sock).
+Chrome starts it when the extension connects; it ends when either side goes away."""
+import json
+import os
+import socket
+import struct
+import sys
+import threading
+
+path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "honyaku-ext.sock")
+daemon = socket.socket(socket.AF_UNIX)
+try:
+    daemon.connect(path)
+except OSError:
+    sys.exit(1)   # honyaku is not running: the extension tries again later
+
+
+def to_chrome() -> None:
+    out = sys.stdout.buffer
+    for line in daemon.makefile("rb"):
+        data = json.dumps(json.loads(line)).encode()
+        out.write(struct.pack("<I", len(data)) + data)
+        out.flush()
+    os._exit(0)
+
+
+threading.Thread(target=to_chrome, daemon=True).start()
+inp = sys.stdin.buffer
+while True:
+    head = inp.read(4)
+    if len(head) < 4:
+        break
+    message = inp.read(struct.unpack("<I", head)[0])
+    daemon.sendall(json.dumps(json.loads(message)).encode() + b"\n")
+os._exit(0)

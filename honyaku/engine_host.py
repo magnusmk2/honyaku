@@ -226,6 +226,7 @@ class HonyakuTranslator(MangaTranslator):
              "plain": layout.Lettering(_system_font("Noto Sans:medium") or fallback, fallback)}
     input_height = 0
     read_texts: list[str] = []   # every text region's OCR text, this page
+    pairs: list = []             # [japanese, english] of every text lettered, this page
     vision = 0          # longest side of the page picture for the model (0: none), per request
     find = 0            # longest side of the picture the model lists the page's text from (0: off), per request
     series = ""         # what the window shows (core.series_of): context and memory are kept per series
@@ -456,6 +457,7 @@ class HonyakuTranslator(MangaTranslator):
         lettered = {id(r.honyaku_space) for r in kept}
         kept += [r for r in regions if r not in kept and id(r.honyaku_space) in lettered and not r.translation]
         kept.sort(key=regions.index)
+        self.pairs = [[r.text, r.translation] for r in kept if r.translation]
         if cleaned is not None:
             ctx.mask, self.early_inpainted = _restore_untranslated(ctx.img_rgb, *cleaned, regions, kept)
         return kept
@@ -676,6 +678,49 @@ def _fill_bubbles(img_rgb: np.ndarray, mask: np.ndarray, bubbles: list) -> tuple
     return filled, (rest if any_filled else None)
 
 
+def _locate(image: bytes, screen: bytes) -> dict | None:
+    """The box (x, y, w, h in the screenshot's pixels) where the image is shown, scaled and maybe partly scrolled out
+    of view: ORB features matched between the two and a scale-and-shift fitted with RANSAC; a scaled template
+    match if the image has too few features. None if it is not on the screenshot."""
+    src = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_GRAYSCALE)
+    scr = cv2.imdecode(np.frombuffer(screen, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if src is None or scr is None:
+        return None
+    ks, kd = min(1.0, 1600 / max(src.shape)), min(1.0, 1600 / max(scr.shape))
+    s_small = cv2.resize(src, None, fx=ks, fy=ks, interpolation=cv2.INTER_AREA) if ks < 1 else src
+    d_small = cv2.resize(scr, None, fx=kd, fy=kd, interpolation=cv2.INTER_AREA) if kd < 1 else scr
+    orb = cv2.ORB_create(4000)
+    k1, d1 = orb.detectAndCompute(s_small, None)
+    k2, d2 = orb.detectAndCompute(d_small, None)
+    if d1 is not None and d2 is not None and len(k1) >= 20 and len(k2) >= 20:
+        pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(d1, d2, k=2)
+        good = [m for m, n2 in (p for p in pairs if len(p) == 2) if m.distance < 0.75 * n2.distance]
+        if len(good) >= 15:
+            a = np.float32([k1[m.queryIdx].pt for m in good]) / ks
+            b = np.float32([k2[m.trainIdx].pt for m in good]) / kd
+            m, inliers = cv2.estimateAffinePartial2D(a, b, method=cv2.RANSAC, ransacReprojThreshold=4.0)
+            if m is not None and int(inliers.sum()) >= 15:
+                scale = math.hypot(m[0, 0], m[1, 0])
+                if abs(math.atan2(m[1, 0], m[0, 0])) < 0.02 and scale > 0.05:  # shown upright, just scaled
+                    x, y = float(m[0, 2]), float(m[1, 2])
+                    return {"x": round(x), "y": round(y), "w": round(src.shape[1] * scale),
+                            "h": round(src.shape[0] * scale), "inliers": int(inliers.sum())}
+    # Few features (flat artwork): try the image at sizes that fit the screen.
+    best = None
+    for frac in np.linspace(0.2, 1.0, 17):
+        k = frac * min(d_small.shape[0] / s_small.shape[0], d_small.shape[1] / s_small.shape[1])
+        t = cv2.resize(s_small, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+        if t.shape[0] < 32 or t.shape[1] < 32:
+            continue
+        score = cv2.minMaxLoc(cv2.matchTemplate(d_small, t, cv2.TM_CCOEFF_NORMED))
+        if best is None or score[1] > best[0]:
+            best = (score[1], score[3], t.shape)
+    if best and best[0] > 0.85:
+        (x, y), (h, w) = best[1], best[2]
+        return {"x": round(x / kd), "y": round(y / kd), "w": round(w / kd), "h": round(h / kd), "inliers": 0}
+    return None
+
+
 def _restore_untranslated(original, mask, inpainted, regions, kept):
     """Texts that got no translation keep their original pixels: copy them back over the early inpainting."""
     dropped = [r for r in regions if r not in kept]
@@ -744,6 +789,7 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         config = Config.model_validate(json.loads(request.headers.get("X-Config", "{}")))
         async with lock:
             translator.input_height, translator.timings, translator.read_texts = image.height, {}, []
+            translator.pairs = []
             translator.vision = int(request.headers.get("X-Vision", "0") or 0)
             translator.find = int(request.headers.get("X-Find", "0") or 0)
             translator.series = urllib.parse.unquote(request.headers.get("X-Series", ""))
@@ -769,7 +815,16 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
         return web.Response(body=out.tobytes(), content_type="application/octet-stream",
                             headers={"X-Width": str(out.width), "X-Height": str(out.height),
                                      "X-Regions": str(regions), "X-Timings": stages,
-                                     "X-Texts": urllib.parse.quote(json.dumps(translator.read_texts))})
+                                     "X-Texts": urllib.parse.quote(json.dumps(translator.read_texts)),
+                                     "X-Pairs": urllib.parse.quote(json.dumps(translator.pairs))})
+
+    async def locate(request: web.Request) -> web.Response:
+        """Where an image (say, a copied original) appears on a screenshot: multipart-free, the body is the image
+        and the screenshot's PPM concatenated, with X-Image-Length giving where the first ends."""
+        body = await request.read()
+        n = int(request.headers["X-Image-Length"])
+        found = await asyncio.get_running_loop().run_in_executor(None, _locate, body[:n], body[n:])
+        return web.json_response(found)
 
     async def health(_: web.Request) -> web.Response:
         return web.Response(text="ok")
@@ -789,7 +844,7 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
                         loop.run_in_executor(None, _Bubbles.load, translator.device)]  # not on the first page
 
     app = web.Application(client_max_size=256 * 1024 * 1024)
-    app.add_routes([web.post("/translate", translate), web.get("/health", health)])
+    app.add_routes([web.post("/translate", translate), web.post("/locate", locate), web.get("/health", health)])
     app.on_startup.append(start_cleanup)
     return app
 

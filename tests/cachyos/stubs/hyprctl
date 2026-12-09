@@ -40,5 +40,13 @@ elif what == "activewindow":
             {"at": [w["rect"]["x"], w["rect"]["y"]], "size": [w["rect"]["width"], w["rect"]["height"]]} if w else {}
         )
     )
+elif what == "cursorpos":
+    # sway cannot report the pointer: tests write "x y" to /tmp/cursor-pos (default: centre of the first output).
+    try:
+        x, y = map(int, open("/tmp/cursor-pos").read().split())
+    except (OSError, ValueError):
+        o = next(o for o in sway("get_outputs") if o["active"])
+        x, y = o["rect"]["x"] + o["rect"]["width"] // 2, o["rect"]["y"] + o["rect"]["height"] // 2
+    print(json.dumps({"x": x, "y": y}))
 else:
     sys.exit("stub: unsupported " + what)

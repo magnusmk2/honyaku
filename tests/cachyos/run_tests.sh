@@ -107,6 +107,31 @@ $U honyaku toggle >/dev/null; wait_state showing 5; $U sh -c 'echo "scroll 800 5
 $U honyaku toggle >/dev/null; wait_state showing 5; $U honyaku toggle >/dev/null; sleep 0.3; check "toggle hides" '[ "$(st)" = idle ]'
 shot after "$G"; check "page exactly restored after hiding" 'lt "$(rmse "$OUT/orig.png" "$OUT/after.png")" 0.0005'
 
+echo "== T4b menu at the pointer"
+# Clicks, not keys: in this headless sway, virtual-keyboard input never reaches layer surfaces (a bare GTK
+# layer-shell window with exclusive keyboard gets none either), so the menu's keys are checked on Hyprland.
+podman exec $C pacman -S --noconfirm --needed wl-clipboard >/dev/null 2>&1
+item() { $U sh -c "echo 'click 940 $((552 + ($1 - 1) * 37))' > /run/user/1000/vp.fifo"; }   # menu opened at 800,500
+$U honyaku hide >/dev/null; page ja_E06P02.jpg; G=$(win); shot m0 "$G"
+echo "800 500" | podman exec -i -u tester $C tee /tmp/cursor-pos >/dev/null
+$U honyaku menu >/dev/null; sleep 1; shot m1 "$G"
+check "menu opens over the screen" '! lt "$(rmse "$OUT/m0.png" "$OUT/m1.png")" 0.002 && $U honyaku status | grep -q "menu open"'
+$U sh -c 'echo "click 1300 300" > /run/user/1000/vp.fifo'; sleep 0.8; shot m2 "$G"
+check "a click outside closes the menu, the page untouched" '! $U honyaku status | grep -q "menu open" && lt "$(rmse "$OUT/m0.png" "$OUT/m2.png")" 0.0005'
+$U honyaku menu >/dev/null; sleep 0.8; $U honyaku hide >/dev/null; sleep 0.5
+check "honyaku hide closes the menu" '! $U honyaku status | grep -q "menu open"'
+$U honyaku toggle >/dev/null; wait_state showing 120
+$U honyaku menu >/dev/null; sleep 0.8; item 7; sleep 1
+check "menu: copy the translation" '$U wl-paste 2>/dev/null | grep -q "EN"'
+$U honyaku menu >/dev/null; sleep 0.8; item 8; sleep 0.7
+check "menu: show the original" '[ "$(st)" = idle ]'
+fresh; $U sh -c 'magick /samples/ja_E06P02.jpg png:- | wl-copy --type image/png'
+$U honyaku menu >/dev/null; sleep 0.8; item 5; wait_state showing 180
+check "menu: the copied image found on screen and its translation shown" '[ "$(st)" = showing ]'
+shot m3 "$G"; check "lettered over the page" '! lt "$(rmse "$OUT/m0.png" "$OUT/m3.png")" 0.01'
+$U honyaku hide >/dev/null; fresh
+page ja_E06P02.jpg; $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null  # T5's page 1
+
 echo "== T5 context and glossary"
 $U sh -c 'echo "シチミ = Shichimi-chan" >> ~/.config/honyaku/glossary.txt'
 page ja_E06P03.jpg; r0=$(reqs); $U honyaku toggle >/dev/null; wait_state showing 120; $U honyaku hide >/dev/null

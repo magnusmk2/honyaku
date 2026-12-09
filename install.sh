@@ -21,6 +21,7 @@ print_binds() {
 cat <<EOF2
 hl.bind("SUPER + Y",         hl.dsp.exec_cmd("$HOME/.local/bin/honyaku toggle monitor"), { description = "Translate Japanese on the focused screen" })
 hl.bind("SUPER + SHIFT + Y", hl.dsp.exec_cmd("$HOME/.local/bin/honyaku toggle region"), { description = "Translate a selected region" })
+hl.bind("SUPER + ALT + Y",   hl.dsp.exec_cmd("$HOME/.local/bin/honyaku menu"), { description = "honyaku menu at the pointer" })
 EOF2
 }
 if [ "${1:-}" = --print-binds ]; then print_binds; exit 0; fi
@@ -31,6 +32,7 @@ missing=""
 for c in python3 uv git gcc grim slurp hyprctl notify-send; do
     command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
+command -v wl-copy >/dev/null 2>&1 || say "optional: sudo pacman -S wl-clipboard (menu: copy text, translate a copied image)"
 python3 -c 'import gi; gi.require_version("Gtk4LayerShell", "1.0"); gi.require_version("Gtk", "4.0")' 2>/dev/null \
     || missing="$missing gtk4-layer-shell/python-gobject"
 if [ -n "$missing" ]; then
@@ -85,7 +87,18 @@ if [ "${HONYAKU_NO_BUBBLES:-0}" != 1 ]; then
     done
 fi
 
-# 6. Optional: a local translation model (llama.cpp with CUDA + Gemma 4 26B-A4B), used when the GPU is free
+# 6. Browser extension (extension/, loaded unpacked): register its native-messaging host with Chrome/Chromium.
+EXT_ID=pkokkhkibhbaenebnpobifbebhmjokkh
+for dir in "$HOME/.config/google-chrome" "$HOME/.config/chromium"; do
+    [ -d "$dir" ] || continue
+    mkdir -p "$dir/NativeMessagingHosts"
+    cat > "$dir/NativeMessagingHosts/dev.local.honyaku.json" <<EOF2
+{"name": "dev.local.honyaku", "description": "honyaku screen translator", "path": "$HERE/bin/honyaku-native-host",
+ "type": "stdio", "allowed_origins": ["chrome-extension://$EXT_ID/"]}
+EOF2
+done
+
+# 7. Optional: a local translation model (llama.cpp with CUDA + Gemma 4 26B-A4B), used when the GPU is free
 if [ "$LOCAL" = 1 ]; then
     if ! command -v llama-server >/dev/null 2>&1 || ! pacman -Q ggml-cuda >/dev/null 2>&1; then
         echo "The local model needs llama.cpp with CUDA: sudo pacman -S --needed llama-cpp ggml-cuda" >&2
@@ -120,5 +133,6 @@ fi
 
 say "done. Hyprland binds (Lua config), e.g. in binds.lua:"
 print_binds
-echo "   (hyprlang config: bind = SUPER, Y, exec, $HOME/.local/bin/honyaku toggle monitor)"
+echo "   (hyprlang config: bind = SUPER, Y, exec, $HOME/.local/bin/honyaku toggle monitor"
+echo "                      bind = SUPER ALT, Y, exec, $HOME/.local/bin/honyaku menu)"
 echo "The first translation downloads the engine's models (about 700 MB)."

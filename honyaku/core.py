@@ -279,13 +279,32 @@ def parse_reply(text: str) -> dict[int, Answer]:
 
 
 def image_size(data: bytes) -> tuple[int, int]:
-    """Width and height of a PNG or binary PPM (what grim writes)."""
+    """Width and height of a PNG, binary PPM (what grim writes), JPEG or WebP (images copied from a browser)."""
     if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
         return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
     if data[:2] == b"P6":
         fields = re.sub(rb"#[^\n]*\n", b"\n", data[:200]).split(maxsplit=3)
         return int(fields[1]), int(fields[2])
-    raise ValueError("not a PNG or PPM image")
+    if data[:2] == b"\xff\xd8":   # JPEG: the first start-of-frame marker holds the size
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker, length = data[i + 1], int.from_bytes(data[i + 2:i + 4], "big")
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+            i += 2 + length
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8X":
+            return 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
+        if chunk == b"VP8L":
+            bits = int.from_bytes(data[21:25], "little")
+            return 1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF)
+        if chunk == b"VP8 ":
+            return int.from_bytes(data[26:28], "little") & 0x3FFF, int.from_bytes(data[28:30], "little") & 0x3FFF
+    raise ValueError("not a PNG, PPM, JPEG or WebP image")
 
 
 _BROWSER = re.compile(r"\s+[-–—|]\s+(Google Chrome|Chromium|Mozilla Firefox|Firefox|Brave|Vivaldi|Microsoft Edge|"

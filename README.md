@@ -84,8 +84,36 @@ honyaku toggle [monitor|window|region]   # what the keybinds run: translate it, 
 honyaku hide                             # hide every overlay
 honyaku reset                            # forget the previous pages and the cache
 honyaku forget                           # forget remembered lines and learned names
+honyaku menu                             # the menu at the pointer (what Super+Alt+Y runs)
 honyaku status                           # what each monitor is doing
 ```
+
+### The menu (`Super+Alt+Y`)
+
+A small menu opens at the pointer: press an item's number, use the arrows and Enter, or click; Esc or a click
+elsewhere closes it.
+
+1. Translate this screen
+2. Translate the window here (the one under the pointer)
+3. Translate a region
+4. Translate the image here (browser): the image under the pointer, from its original file (needs the extension)
+5. Translate copied image (full quality): right-click an image in the browser, *Copy image*, then this. The
+   original is translated at full resolution and lettered exactly over where it is shown (found by matching it
+   against the screen), so small text reads better than from a screenshot. Needs `wl-clipboard`.
+6. Copy the Japanese / 7. Copy the translation: of what this screen shows
+8. Show the original (hide the translation) · 9. New series: forget context
+
+### Browser extension (Chrome, Chromium)
+
+With it, *Translate the image here* sends the original image file (no screenshot) and puts the translation into
+the page itself, so it scrolls and resizes with the page; the same item on a translated image shows the original
+again. Everything stays on this machine: the extension talks only to honyaku (native messaging and
+`127.0.0.1:5011`, with a token).
+
+1. Run `install.sh` (it registers the extension's native-messaging host with Chrome/Chromium).
+2. In Chrome open `chrome://extensions`, turn on *Developer mode*, click *Load unpacked* and pick
+   `~/.local/src/honyaku/extension`.
+3. Reload open tabs (or hover the image once after the first try).
 
 ## Configuration
 

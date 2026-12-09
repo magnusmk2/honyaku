@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "honyaku",
+  "version": "1.0",
+  "description": "Translate manga images on web pages with honyaku (local, on your own GPU): from its menu (Super+Alt+Y), the image under the pointer is translated from its original file and shown in the page.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkKS9prdUoTaHrB1M4pMfJvcyuwZnR/B9FPGUs8UlG198WLoXQeugV3Vn8Lb54Hr4jJ9zc3Ul8uFBMm0Q71B4SAga7Wn6yiUaglppzKeWc3Z4fex6xrtvESZjHN1a9AW08+AFuhBzKTdoUHj8wvSdb0KTqAodaeDveIhLQvQGfdJ/Zd7/JlSn1rC7maY4n4Tc1b6vQuGKcxprpXhAxa1gC7SrxFipNDcQnlEz8xJTZ5hbDu3eQJhPE5HY6VVER6HVAJpOnm8nURjCk1PeAnfZ0qR7qAHgg5bB0Q7JMo5Fvh8YGQMXY2uhZCDJQTlqW9CQKNZjkC75txLXNSiRFPnuOQIDAQAB",
+  "permissions": ["nativeMessaging", "declarativeNetRequestWithHostAccess", "tabs", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [{"matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_idle", "all_frames": false}]
+}
