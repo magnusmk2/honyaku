@@ -287,7 +287,6 @@ class HonyakuTranslator(MangaTranslator):
         added = _new_lines(textlines, added)
         if not added:
             return textlines
-        kept = [t for t in textlines if not any(_inside(t, a) for a in added)]   # replaced by a fuller line
         saved, ctx.textlines = ctx.textlines, added
         try:
             read = await super()._run_ocr(config, ctx)
@@ -296,7 +295,11 @@ class HonyakuTranslator(MangaTranslator):
         # Lines found only because the model said there was text: keep them if OCR reads some of what it claimed
         # (it also reports things that are not there, and the detector then outlines bits of the art).
         claims = {id(a): a.honyaku_claim for a in added}
-        return kept + [t for t in read if not claims.get(id(t)) or set(t.text) & set(claims[id(t)])]
+        read = [t for t in read if not claims.get(id(t)) or set(t.text) & set(claims[id(t)])]
+        # A confirmed new line that contains an old one replaces it (a fuller reading). Only confirmed ones: an
+        # unconfirmed line from a wide search area once replaced good columns of a neighbouring bubble, and then
+        # was dropped itself, losing them.
+        return [t for t in textlines if not any(_inside(t, r) for r in read)] + read
 
     async def _run_textline_merge(self, config, ctx):
         return await self._timed("merge", super()._run_textline_merge(config, ctx))
