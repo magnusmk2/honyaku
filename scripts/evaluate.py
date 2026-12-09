@@ -46,7 +46,8 @@ def read_page(path: str, base: dict) -> tuple[list[str], float]:
     cfg = core.engine_config(base, int(ppm.split()[2]), 1400)
     req = urllib.request.Request(ENGINE + "/translate", ppm, {
         "Content-Type": "application/octet-stream", "X-Config": json.dumps(cfg),
-        "X-Vision": os.environ.get("HONYAKU_VISION", "768"), "X-Find": os.environ.get("HONYAKU_FIND", "1024")})
+        "X-Vision": os.environ.get("HONYAKU_VISION", "768"), "X-Find": os.environ.get("HONYAKU_FIND", "1024"),
+        "X-Memory": "off"})
     subprocess.run(["honyaku", "reset"], capture_output=True)
     t = time.monotonic()
     with urllib.request.urlopen(req, timeout=600) as r:

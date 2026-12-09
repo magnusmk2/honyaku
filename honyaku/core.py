@@ -54,6 +54,8 @@ ANSWER_JSON = """Answer with compact JSON on one line: an object that maps each 
   translation: the English;
   kind: speech (dialogue), thought, narration (caption boxes), sfx (sound effects), or plain (printed or interface
   text in an ordinary typeface: notices, labels, signs, dates, prices, websites, menus)."""
+ANSWER_NAMES = """Also give "names": the people and places named in these lines that the glossary does not have yet, as
+{"Japanese": "English"} ({} if none), so later pages spell them the same way."""
 KINDS = ("speech", "thought", "narration", "sfx", "plain")
 ANSWER_LINES = "Answer with exactly one line per input line, in the form <|n|>translation, using the same numbers."
 
@@ -101,12 +103,13 @@ class History:
 def build_messages(lines: list[str], ids: list[int], history: History, *, glossary: str = "",
                    honorifics: str = "keep", image_url: str | None = None, room: dict[str, int] | None = None,
                    json_answer: bool = True, page: list[int] | None = None,
-                   bubbles: list[list[int]] | None = None) -> list[dict]:
+                   bubbles: list[list[int]] | None = None, names: bool = False) -> list[dict]:
     """Chat messages for translating lines[i] for each i in ids (0-based). room: characters of lettering space
     by source line. bubbles: groups of line indices that share one bubble or box."""
     gloss = f"\nGlossary (always use these renderings):\n{glossary.strip()}\n" if glossary.strip() else ""
     system = SYSTEM_PROMPT.format(honorifics=HONORIFICS.get(honorifics, HONORIFICS["keep"]), glossary=gloss,
-                                  answer=ANSWER_JSON if json_answer else ANSWER_LINES)
+                                  answer=(ANSWER_JSON + ("\n" + ANSWER_NAMES if names else "")) if json_answer
+                                  else ANSWER_LINES)
     parts = []
     ctx = history.render()
     if ctx:
@@ -143,14 +146,19 @@ class Answer:
     src: str = ""        # the start of the source line, as the model copied it (empty: not given)
 
 
-def answer_schema(ids: list[int]) -> dict:
+def answer_schema(ids: list[int], names: bool = True) -> dict:
     """JSON schema for the answer: every line number (1-based) present, each [src, translation, kind]. Arrays rather
     than objects: about 30% fewer tokens to generate (no repeated field names)."""
     keys = [str(i + 1) for i in ids]
     item = {"type": "array", "minItems": 3, "maxItems": 3,
             "prefixItems": [{"type": "string", "maxLength": 4}, {"type": "string"},
                             {"type": "string", "enum": list(KINDS)}]}
-    return {"type": "object", "properties": dict.fromkeys(keys, item), "required": keys, "additionalProperties": False}
+    if not names:
+        return {"type": "object", "properties": dict.fromkeys(keys, item), "required": keys,
+                "additionalProperties": False}
+    found = {"type": "object", "additionalProperties": {"type": "string", "maxLength": 40}, "maxProperties": 8}
+    return {"type": "object", "properties": {**dict.fromkeys(keys, item), "names": found},
+            "required": [*keys, "names"], "additionalProperties": False}
 
 
 _SKIP = re.compile(r"[\s\W_○●◆・…「」『』“”\"'（）()【】〈〉《》]+")
@@ -222,6 +230,19 @@ def parse_found(text: str) -> list[tuple[str, float, float, float, float]]:
     return out
 
 
+def parse_names(text: str) -> dict[str, str]:
+    """The "names" the model reported with its answer ({} if none or unreadable)."""
+    text = _THINK_RE.sub("", text or "")
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        names = json.loads(text[start:end + 1]).get("names", {}) if start != -1 else {}
+    except (ValueError, AttributeError):
+        return {}
+    if not isinstance(names, dict):
+        return {}
+    return {k: v for k, v in names.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 def parse_reply(text: str) -> dict[int, Answer]:
     """Map of 1-based line number to answer, from a JSON object or from <|n|> lines."""
     text = _THINK_RE.sub("", text or "")
@@ -265,6 +286,18 @@ def image_size(data: bytes) -> tuple[int, int]:
         fields = re.sub(rb"#[^\n]*\n", b"\n", data[:200]).split(maxsplit=3)
         return int(fields[1]), int(fields[2])
     raise ValueError("not a PNG or PPM image")
+
+
+_BROWSER = re.compile(r"\s+[-–—|]\s+(Google Chrome|Chromium|Mozilla Firefox|Firefox|Brave|Vivaldi|Microsoft Edge|"
+                      r"Opera|LibreWolf|Zen Browser)$")
+
+
+def series_of(title: str, app: str = "") -> str:
+    """What a window shows, for keeping context per series: its title without the browser's name and without
+    numbers (chapter and page numbers change from page to page of one work)."""
+    title = _BROWSER.sub("", title or "").strip()
+    title = re.sub(r"[\d０-９]+", "#", title)
+    return (title or app or "")[:120]
 
 
 _KANA = re.compile(r"^[\u3041-\u309f\u30a0-\u30ffー]+$")

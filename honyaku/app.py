@@ -148,6 +148,10 @@ class Daemon:
                 self.cache.clear()
                 self.cache_bytes = 0
             return "context and cache cleared"
+        if cmd == "forget":
+            self.session.memory.forget()
+            self.session.memory.save()
+            return "translation memory and learned names cleared"
         if cmd == "status":
             states = {n: ("translating" if s.pending else "showing") for n, s in self.slots.items()
                       if s.pending or s.windows}
@@ -156,8 +160,9 @@ class Daemon:
             local = self.session.local
             lstate = ("off" if not local.enabled else f"blocked ({local.blocked})" if local.blocked else local.state)
             return (f"{overall}; context pages: {len(self.session.history.pages)}; cached: {len(self.cache)}"
+                    f"; remembered lines: {self.session.memory.size()}"
                     f"; local model: {lstate}" + (f"; {mons}" if mons else ""))
-        return "commands: toggle [monitor|window|region] | hide | reset | status"
+        return "commands: toggle [monitor|window|region] | hide | reset | forget | status"
 
     def hide(self, name: str | None = None) -> None:
         for n in ([name] if name else list(self.slots)):
@@ -203,15 +208,16 @@ class Daemon:
             llm = self.cfg["llm"]
             vision = int(llm["vision_size"]) if llm.get("vision") else 0
             find = int(llm["find_size"]) if vision and llm.get("find_missed") else 0
+            series = engine.window_series(mon)
             try:
-                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision, find)
+                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision, find, series)
             except engine.GpuMemoryError:
                 if self.session.local.state == "stopped":
                     raise
                 self.session.local.stop("the engine needed the GPU memory")  # this page goes to the server
                 with self.session.lock:
                     self.session.sent = self.session.translated = 0
-                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision, find)
+                rgb, w, h, regions = engine.translate_image(image, self.cfg["engine"], vision, find, series)
             if self.session.sent and not self.session.translated:
                 raise RuntimeError("The model gave no usable translation (see journalctl --user -u honyaku).")
             result = Result(rgb if regions and self.session.translated else None, w, h)

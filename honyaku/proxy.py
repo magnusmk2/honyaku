@@ -10,7 +10,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import core, localllm
+from . import core, localllm, memory
 
 log = logging.getLogger("honyaku.proxy")
 
@@ -20,7 +20,9 @@ class Session:
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        self.history = core.History(max_pages=int(cfg["translation"]["context_pages"]))
+        self.histories: dict[str, core.History] = {}   # recent pages per series (what the window shows)
+        self.history = self._history("")
+        self.memory = memory.Memory(cfg["translation"].get("memory", "~/.cache/honyaku/memory.json"))
         self.last_used = 0.0
         self.sent = 0         # Japanese lines sent / translated for the current capture (reset per capture)
         self.translated = 0
@@ -28,12 +30,21 @@ class Session:
         self.lock = threading.Lock()
         self.local = localllm.LocalModel(cfg.get("local", {}))
 
+    def _history(self, series: str) -> core.History:
+        return self.histories.setdefault(series, core.History(max_pages=int(self.cfg["translation"]["context_pages"])))
+
     def glossary(self) -> str:
         try:
             lines = Path(self.cfg["translation"]["glossary"]).expanduser().read_text().splitlines()
         except OSError:
             return ""
         return "\n".join(line for line in lines if line.strip() and not line.lstrip().startswith("#"))
+
+    def glossary_for(self, series: str) -> str:
+        """The glossary, plus the names learned for this series (the glossary wins where both have a name)."""
+        own = self.glossary()
+        learned = [f"{jp} = {en}" for jp, en in self.memory.names(series).items() if jp not in own]
+        return "\n".join(filter(None, [own, *learned]))
 
     def idle_seconds(self) -> float:
         return time.time() - self.last_used
@@ -49,32 +60,50 @@ class Session:
 
     def reset(self) -> None:
         with self.lock:
-            self.history.clear()
+            for h in self.histories.values():
+                h.clear()
 
     def translate(self, lines: list[str], room: list[int] | None = None, image: str | None = None,
-                  bubbles: list[list[int]] | None = None) -> list[core.Answer | None]:
+                  bubbles: list[list[int]] | None = None, series: str = "",
+                  use_memory: bool = True) -> list[core.Answer | None]:
         """An answer for each line (None where there is nothing to translate or the model gave nothing).
-        image: the page as a data URL, for the model to see speakers and situation."""
+        image: the page as a data URL, for the model to see speakers and situation. series: what the window shows
+        (its title): history, learned names and the translation memory are kept per series."""
         ids = [i for i, line in enumerate(lines) if core.has_japanese(line)]
         if not ids:
             return [None] * len(lines)
         with self.lock:
+            self.history = self._history(series)
             if self.idle_seconds() / 60 > float(self.cfg["translation"]["reset_after_minutes"]):
                 self.history.clear()
             history = core.History(self.history.max_pages, self.history.max_chars, list(self.history.pages))
         rooms = {lines[i]: room[i] for i in ids if room and i < len(room) and room[i]}
-        glossary = self.glossary()
-        shares = core.split_lines(ids, int(self.cfg["llm"].get("parallel", 1)))
+        own = self.glossary()   # memory entries are tied to the user's glossary (an edit translates again)
+        glossary = self.glossary_for(series)
+        # Lines translated before (a scroll, a page read again): from memory. Only new ones go to the model, which
+        # still sees the whole page.
         got: dict[int, core.Answer] = {}
+        for i in ids if use_memory else []:
+            hit = self.memory.lookup(series, lines[i], own)
+            if hit:
+                got[i + 1] = core.Answer(hit[0], hit[1])
+        todo = [i for i in ids if i + 1 not in got]
+        if got:
+            log.info("%d of %d line(s) from memory", len(got), len(ids))
+        shares = core.split_lines(todo, int(self.cfg["llm"].get("parallel", 1))) if todo else []
+        names: dict[str, str] = {}
         if len(shares) == 1:
-            got = self._translate_share(lines, ids, ids, history, glossary, rooms, image, bubbles)
-        else:  # busy page: the model server writes several shares at once (continuous batching)
-            results: list[dict] = [{} for _ in shares]
+            new, names = self._translate_share(lines, todo, ids, history, glossary, rooms, image, bubbles,
+                                               use_memory)
+            got.update(new)
+        elif shares:  # busy page: the model server writes several shares at once (continuous batching)
+            results: list[tuple[dict, dict]] = [({}, {}) for _ in shares]
             errors: list[Exception] = []
 
             def run(k: int, share: list[int]) -> None:
                 try:
-                    results[k] = self._translate_share(lines, share, ids, history, glossary, rooms, image, bubbles)
+                    results[k] = self._translate_share(lines, share, ids, history, glossary, rooms, image, bubbles,
+                                                       use_memory and k == 0)   # names: one share is enough
                 except Exception as e:
                     errors.append(e)
             threads = [threading.Thread(target=run, args=(k, sh)) for k, sh in enumerate(shares)]
@@ -82,10 +111,16 @@ class Session:
                 t.start()
             for t in threads:
                 t.join()
-            if errors and not any(results):
+            if errors and not any(r[0] for r in results):
                 raise errors[0]
-            for r in results:
-                got.update(r)
+            for new, found in results:
+                got.update(new)
+                names.update(found)
+        if use_memory:
+            self.memory.add_names(series, names)
+            self.memory.store(series, [(lines[i], got[i + 1].text, got[i + 1].kind) for i in todo
+                                       if i + 1 in got and got[i + 1].text], own)
+            threading.Thread(target=self.memory.save, daemon=True, name="memory").start()
         with self.lock:
             self.history.add(core.Page([lines[i] for i in ids],
                                        [got[i + 1].text if i + 1 in got and got[i + 1].text else lines[i]
@@ -108,15 +143,17 @@ class Session:
         return core.parse_found(self._chat(msgs, max_tokens=320, response_format=fmt, temperature=0.0))
 
     def _translate_share(self, lines, share, page, history, glossary, rooms, image,
-                         bubbles=None) -> dict[int, core.Answer]:
+                         bubbles=None, ask_names=False) -> tuple[dict[int, core.Answer], dict[str, str]]:
         want = {i + 1 for i in share}
         got: dict[int, core.Answer] = {}
+        names: dict[str, str] = {}
         for attempt, attempt_image in enumerate([image, None]):   # the retry goes without the picture
             msgs = core.build_messages(lines, share, history, glossary=glossary, room=rooms, page=page,
                                        honorifics=self.cfg["translation"]["honorifics"], image_url=attempt_image,
-                                       json_answer=self.json_ok, bubbles=bubbles)
-            reply = self._answer(msgs, share)
+                                       json_answer=self.json_ok, bubbles=bubbles, names=ask_names)
+            reply = self._answer(msgs, share, ask_names)
             got = {k: v for k, v in core.parse_reply(reply).items() if k in want}
+            names = core.parse_names(reply)
             if not got:
                 log.warning("unreadable answer from the model: %r", reply[:300])
             shifted = core.misaligned(lines, got, bubbles)
@@ -129,14 +166,14 @@ class Session:
             else:  # still shifted: better untranslated than in the wrong place
                 for n in shifted:
                     got.pop(n, None)
-        return got
+        return got, names
 
-    def _answer(self, messages: list[dict], ids: list[int]) -> str:
+    def _answer(self, messages: list[dict], ids: list[int], names: bool = False) -> str:
         """Ask for a JSON answer held to a schema (grammar-constrained on llama.cpp); if the server refuses
         response_format, remember that and use numbered lines from then on."""
         if self.json_ok:
             fmt = {"type": "json_schema",
-                   "json_schema": {"name": "translations", "strict": True, "schema": core.answer_schema(ids)}}
+                   "json_schema": {"name": "translations", "strict": True, "schema": core.answer_schema(ids, names)}}
             try:
                 return self._chat(messages, response_format=fmt)
             except urllib.error.HTTPError as e:
@@ -144,7 +181,8 @@ class Session:
                     raise
                 log.warning("model server refused JSON answers (HTTP %d); using numbered lines", e.code)
                 self.json_ok = False
-                text = messages[0]["content"].replace(core.ANSWER_JSON, core.ANSWER_LINES)
+                text = messages[0]["content"].replace("\n" + core.ANSWER_NAMES, "")
+                text = text.replace(core.ANSWER_JSON, core.ANSWER_LINES)
                 messages = [{**messages[0], "content": text}, *messages[1:]]
         return self._chat(messages)
 
@@ -225,7 +263,8 @@ def serve(session: Session, port: int) -> ThreadingHTTPServer:
                     self._send(200, {"texts": session.find(req["image"])})
                     return
                 answers = session.translate([str(x) for x in req["lines"]], req.get("room"), req.get("image"),
-                                            req.get("bubbles"))
+                                            req.get("bubbles"), str(req.get("series") or ""),
+                                            req.get("memory", True) is not False)
             except Exception as e:
                 log.exception("translation failed")
                 self._send(502, {"error": str(e)})

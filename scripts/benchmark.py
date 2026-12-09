@@ -31,7 +31,7 @@ def translate(ppm: bytes, config: str) -> tuple[float, dict[str, float], int]:
     req = urllib.request.Request(ENGINE + "/translate", ppm,
                                  {"Content-Type": "application/octet-stream", "X-Config": config,
                                   "X-Vision": os.environ.get("HONYAKU_VISION", "768"),
-                                  "X-Find": os.environ.get("HONYAKU_FIND", "1024")})
+                                  "X-Find": os.environ.get("HONYAKU_FIND", "1024"), "X-Memory": "off"})
     t = time.monotonic()
     with urllib.request.urlopen(req, timeout=600) as r:
         r.read()
@@ -60,7 +60,8 @@ def main() -> None:
         time.sleep(1)
     print(f"status: {honyaku('status')}")
     results = {}
-    cols = ["decode", "upscale", "detect", "ocr", "find", "merge", "spaces", "picture", "erase", "wait_model", "letter",
+    cols = ["decode", "upscale", "detect", "bubbles", "ocr", "find", "merge", "bubble_ocr", "spaces", "erase",
+            "wait_model", "letter",
             "total"]
     print(f"{'image':22}{'texts':>6}" + "".join(f"{c[:8]:>9}" for c in cols) + f"{'trip':>7}")
     for name, ppm in ppms.items():

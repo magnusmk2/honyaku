@@ -228,6 +228,8 @@ class HonyakuTranslator(MangaTranslator):
     read_texts: list[str] = []   # every text region's OCR text, this page
     vision = 0          # longest side of the page picture for the model (0: none), per request
     find = 0            # longest side of the picture the model lists the page's text from (0: off), per request
+    series = ""         # what the window shows (core.series_of): context and memory are kept per series
+    use_memory = True   # X-Memory: off (benchmarks) translates every line afresh and remembers nothing
     _bubbles: list = []         # speech bubble boxes from _Bubbles, for this page
     _bubble_texts: list = []    # its text boxes: (label, box, score)
     timings: dict[str, float] = {}
@@ -434,9 +436,10 @@ class HonyakuTranslator(MangaTranslator):
         t = time.monotonic()
         picture = _picture(ctx.img_rgb, self.vision, boxes) if self.vision else None
         self.timings["picture"] = time.monotonic() - t
+        body = {"lines": lines, "room": room, "image": picture, "series": self.series, "memory": self.use_memory,
+                "bubbles": _shared(spaces, boxes, self._bubbles)}
         request = asyncio.get_running_loop().run_in_executor(
-            None, _post_json, self.translator_url + "/translate", {"lines": lines, "room": room, "image": picture,
-                                                          "bubbles": _shared(spaces, boxes, self._bubbles)})
+            None, _post_json, self.translator_url + "/translate", body)
         cleaned = await self._timed("erase", self._erase_early(config, ctx))
         reply = await self._timed("wait_model", request)  # the model's time beyond erasing
         kept = []
@@ -464,7 +467,15 @@ class HonyakuTranslator(MangaTranslator):
         try:
             mask = await super()._run_mask_refinement(config, ctx)
             ctx.mask = mask
+            filled, rest = _fill_bubbles(ctx.img_rgb, mask, self._bubbles)
+            if rest is not None and not rest.any():   # every erased pixel is in a plain bubble: no inpainting
+                log.info("all text in plain bubbles: filled, no inpainting")
+                return mask, filled
             inpainted = await super()._run_inpainting(config, ctx)
+            if rest is not None:
+                done = mask.astype(bool) & ~rest
+                inpainted = inpainted.copy()
+                inpainted[done] = filled[done]
             return mask, inpainted
         except Exception:  # upstream's own path runs after translation instead
             log.exception("early inpainting failed")
@@ -632,6 +643,39 @@ def _new_lines(existing: list, added: list) -> list:
     return out
 
 
+def _fill_bubbles(img_rgb: np.ndarray, mask: np.ndarray, bubbles: list) -> tuple[np.ndarray, np.ndarray | None]:
+    """Erase text in plain bubbles by painting the bubble's own colour: where the ground around a bubble's text (a
+    ring just outside the text mask, inside the bubble) is one flat colour, the text pixels get that colour. Cleaner
+    than inpainting (no smudges) and, when every erased pixel is covered, much faster. Returns the filled image and
+    the mask pixels still needing inpainting (None: nothing filled)."""
+    if mask is None or not bubbles:
+        return img_rgb, None
+    text = mask > 0
+    if text.shape != img_rgb.shape[:2]:
+        return img_rgb, None
+    filled, rest, any_filled = img_rgb.copy(), text.copy(), False
+    h, w = text.shape
+    for x0, y0, x1, y1 in bubbles:
+        x0, y0, x1, y1 = max(0, int(x0)), max(0, int(y0)), min(w, int(x1)), min(h, int(y1))
+        inside = text[y0:y1, x0:x1]
+        if not inside.any():
+            continue
+        grown = cv2.dilate(inside.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+        ring = img_rgb[y0:y1, x0:x1][grown & ~inside].astype(np.int16)
+        if len(ring) < 50:
+            continue
+        colour = np.median(ring, axis=0)
+        # Plain if nearly all of the ring is that colour (letter edges fringe it with grey; an outline or art
+        # inside the ring would fail this, so the fill never paints over them).
+        if (np.abs(ring - colour).max(axis=1) <= 12).mean() < 0.85:
+            continue
+        colour = colour.astype(np.uint8)
+        filled[y0:y1, x0:x1][inside] = colour
+        rest[y0:y1, x0:x1][inside] = False
+        any_filled = True
+    return filled, (rest if any_filled else None)
+
+
 def _restore_untranslated(original, mask, inpainted, regions, kept):
     """Texts that got no translation keep their original pixels: copy them back over the early inpainting."""
     dropped = [r for r in regions if r not in kept]
@@ -702,6 +746,8 @@ def make_app(translator: HonyakuTranslator) -> web.Application:
             translator.input_height, translator.timings, translator.read_texts = image.height, {}, []
             translator.vision = int(request.headers.get("X-Vision", "0") or 0)
             translator.find = int(request.headers.get("X-Find", "0") or 0)
+            translator.series = urllib.parse.unquote(request.headers.get("X-Series", ""))
+            translator.use_memory = request.headers.get("X-Memory", "on") != "off"
             try:
                 ctx = await translator.translate(image, config)
             except torch.OutOfMemoryError:

@@ -26,6 +26,7 @@ DEFAULTS = {
         "context_pages": 3,
         "reset_after_minutes": 30,
         "glossary": str(CONFIG_DIR / "glossary.txt"),
+        "memory": "~/.cache/honyaku/memory.json",   # remembered lines and names per series ("": not saved)
     },
     "engine": {
         "url": "http://127.0.0.1:5003",

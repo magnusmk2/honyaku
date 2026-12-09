@@ -57,7 +57,7 @@ class Reply(unittest.TestCase):
 
     def test_answer_schema(self):
         sch = core.answer_schema([0, 2])
-        self.assertEqual(sch["required"], ["1", "3"])
+        self.assertEqual(sch["required"], ["1", "3", "names"])
         self.assertFalse(sch["additionalProperties"])
         item = sch["properties"]["1"]
         self.assertEqual(item["type"], "array")
@@ -173,6 +173,14 @@ class EngineConfig(unittest.TestCase):
         self.assertIsNone(core.engine_config(base, 2000, 1400)["upscale"]["upscale_ratio"])
         self.assertIsNone(core.engine_config(base, 1000, 0)["upscale"]["upscale_ratio"])
         self.assertIsNone(base["upscale"]["upscale_ratio"])  # base left unchanged
+
+
+class Names(unittest.TestCase):
+    def test_parse_names(self):
+        reply = '{"1": ["花京院", "Kakyoin!", "speech"], "names": {"花京院": "Kakyoin", "x": 3}}'
+        self.assertEqual(core.parse_names(reply), {"花京院": "Kakyoin"})
+        self.assertEqual(core.parse_names('{"1": ["a", "b", "speech"]}'), {})
+        self.assertEqual(core.parse_names("not json"), {})
 
 
 class Furigana(unittest.TestCase):

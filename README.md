@@ -68,11 +68,14 @@ faster and more accurate than Sugoi 14B Ultra, Shisa V2.1 8B and VNTL 8B. On an 
   while models load). `Super+Shift+Y` instead lets you drag a box around just the part you want.
 - **Hide:** click or scroll on the translation, or press `Super+Y` on that screen again. Typing and clicking on other
   screens leave it alone, so you can keep a translation up while you work elsewhere, and translate several screens.
-- **Next page:** the overlay is a snapshot, so after turning the page press `Super+Y` again. Going back to a page you
-  have already translated shows it instantly.
-- **New series:** run `honyaku reset` so names and context from the previous one are not carried over.
-- **Names:** add names and terms to `~/.config/honyaku/glossary.txt`, one per line (`いつき = Itsuki`). They apply from
-  the next page.
+- **Next page or after scrolling:** the overlay is a snapshot, so press `Super+Y` again. Every line translated is
+  remembered (`~/.cache/honyaku/memory.json`), so after a scroll only the new bubbles go to the model, and a page
+  you have read before comes back without it.
+- **Series:** context, remembered lines and names are kept per series: what the window shows (its title, without
+  the browser's name and page numbers). Names the model meets (`花京院 = Kakyoin`) are learned per series and used
+  for its later pages, so they stay the same.
+- **Names:** to set a name yourself, add it to `~/.config/honyaku/glossary.txt`, one per line (`いつき = Itsuki`).
+  Your glossary wins over learned names, and editing it translates remembered lines again.
 - Text that is not Japanese is left exactly as it is. If a screen has no Japanese, nothing is shown and a
   notification says so.
 
@@ -80,6 +83,7 @@ faster and more accurate than Sugoi 14B Ultra, Shisa V2.1 8B and VNTL 8B. On an 
 honyaku toggle [monitor|window|region]   # what the keybinds run: translate it, or hide it if shown
 honyaku hide                             # hide every overlay
 honyaku reset                            # forget the previous pages and the cache
+honyaku forget                           # forget remembered lines and learned names
 honyaku status                           # what each monitor is doing
 ```
 
